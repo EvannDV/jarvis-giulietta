@@ -951,6 +951,7 @@ button{cursor:pointer}
       <header><span class="label" id="tvKicker">Films</span><b id="tvTitle"></b><button id="tvExt" type="button">Ouvrir dans YouTube</button><button id="tvClose" type="button" aria-label="Fermer la vidéo">×</button></header>
       <iframe id="tvFrame" title="Vidéo" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
     </section>
+    <iframe id="btFrame" title="Blind test" allow="autoplay" style="position:absolute;width:1px;height:1px;left:-10px;top:-10px;opacity:0;pointer-events:none;border:0"></iframe>
     <section class="gallery" id="gallery" hidden aria-label="Photos">
       <header class="gal-head">
         <div class="gal-t"><span class="label" id="galKicker">Photos</span><b id="galTitle"></b></div>
@@ -1942,6 +1943,300 @@ function closeVideo() { if ($('tv').hidden) return false; $('tv').hidden = true;
 $('tvClose').addEventListener('click', closeVideo);
 $('tvExt').addEventListener('click', () => { const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
 setInterval(() => { const sp = S().speed; if (sp != null && sp > 10 && closeVideo()) say('Vidéo coupée : la voiture roule, monsieur.'); }, 2000);
+/* ============================================================
+   GUIDE TOURISTIQUE (Wikipédia, à activer dans les réglages)
+   ============================================================ */
+const TG = { said: store.get('tgSaid', {}), last: 0, curAt: 0, busy: false, cur: null };
+const TG_TYPES = /^(landmark|mountain|waterbody|isle|glacier)$/;
+const TG_NAME = /(chateau|eglise|abbaye|cathedrale|basilique|chapelle|prieure|fort |forteresse|citadelle|tour |pont |viaduc|barrage|lac |musee|col |mont |pic |aiguille|dent |cascade|gorges?|grotte|ruines|donjon|manoir|monastere|chartreuse|phare|observatoire|stade|jet d eau|parc |jardin|place |porte |arc |sanctuaire)/;
+async function wikiNear(p, radius, limit) {
+  const u = `https://fr.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${p.lat.toFixed(5)}|${p.lon.toFixed(5)}&gsradius=${radius}&gslimit=${limit}&gsprop=type&format=json&origin=*`;
+  const j = await (await fetch(u)).json();
+  return ((j.query && j.query.geosearch) || []).filter(x => TG_TYPES.test(x.type || '') || TG_NAME.test(norm(x.title).replace(/'/g, ' ') + ' '));
+}
+async function wikiIntro(pageid, sentences) {
+  const u = `https://fr.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages&exintro=1&explaintext=1&exsentences=${sentences}&piprop=thumbnail&pithumbsize=480&pageids=${pageid}&format=json&origin=*`;
+  const j = await (await fetch(u)).json(), pg = j.query && j.query.pages && j.query.pages[pageid];
+  if (!pg) return null;
+  const txt = (pg.extract || '').replace(/\s*\([^()]*\)/g, '').replace(/\s*\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim();
+  return { text: txt, img: pg.thumbnail && pg.thumbnail.source };
+}
+function tgSide(p, poi) {
+  if (nav.heading == null) return 'Près d\'ici';
+  const d = ((bearing(p, poi) - nav.heading + 540) % 360) - 180;
+  return Math.abs(d) < 25 ? 'Droit devant' : d < 0 ? 'Sur votre gauche' : 'Sur votre droite';
+}
+function tgCard(poi, info, side) {
+  holo(poi.title, `${info.img ? `<img src="${esc(info.img)}" alt="" style="width:100%;max-height:200px;object-fit:cover;border-radius:10px;margin-bottom:8px">` : ''}<p>${esc(info.text)}</p><p class="note">${esc(side)} · ${fmtDist(poi.dist)} · Wikipédia</p>`, { kicker: 'Guide touristique', ms: 16000 });
+}
+async function guideTick() {
+  if (!AI.cfg.guide || TG.busy || !nav.gps || Date.now() - TG.last < 150000) return;
+  if (speech.speaking || videoOpen() || BT.on || (S().speed != null && S().speed < 3 && TG.last)) return;
+  TG.busy = true;
+  try {
+    const p = { lat: nav.gps.lat, lon: nav.gps.lon };
+    const list = (await wikiNear(p, 2500, 40)).filter(x => !TG.said[x.pageid]).map(x => ({ ...x, side: tgSide(p, x) }))
+      .filter(x => x.dist < 900 || x.side !== 'Sur votre gauche' && x.side !== 'Sur votre droite' || x.dist < 1600);
+    const poi = list.sort((a, b) => a.dist - b.dist)[0];
+    if (!poi) return;
+    const info = await wikiIntro(poi.pageid, 2);
+    if (!info || info.text.length < 30) { TG.said[poi.pageid] = Date.now(); return; }
+    TG.said[poi.pageid] = Date.now(); TG.last = TG.curAt = Date.now(); TG.cur = poi;
+    const keys = Object.keys(TG.said); if (keys.length > 400) keys.sort((a, b) => TG.said[a] - TG.said[b]).slice(0, 100).forEach(k => delete TG.said[k]);
+    store.set('tgSaid', TG.said);
+    let first = info.text.split(/(?<=[.!?])\s/)[0]; if (first.length > 230) first = first.slice(0, 225).replace(/\s\S*$/, '') + '…';
+    tgCard(poi, info, poi.side);
+    say(`${poi.side}, ${poi.title}. ${first}`);
+  } catch (e) {} finally { TG.busy = false; }
+}
+setInterval(guideTick, 15000);
+async function guideLocal(t) {
+  if (/^(active|lance|allume|mets) (le )?(mode )?guide( touristique)?$/.test(t)) { AI.cfg.guide = true; store.set('ai', AI.cfg); TG.last = 0; return "Guide touristique activé, monsieur. Je vous signalerai ce qui mérite le coup d'œil."; }
+  if (/^(desactive|coupe|arrete|eteins|stop) (le )?(mode )?guide( touristique)?$/.test(t)) { AI.cfg.guide = false; store.set('ai', AI.cfg); return 'Guide touristique désactivé.'; }
+  if (/^(parle m en plus|dis m en plus|raconte m en plus|en savoir plus|plus de details)$/.test(t) && TG.cur && Date.now() - TG.curAt < 600000) {
+    const info = await wikiIntro(TG.cur.pageid, 6); return info ? info.text : null;
+  }
+  if (/(qu est ce qu il y a|quoi|y a t il quelque chose|il y a quoi) (a voir|a visiter)( autour| par ici| dans le coin| pres d ici)?|(a voir|a visiter) (autour|dans le coin|par ici)/.test(t)) {
+    const p = nav.gps || lastPosition(); if (!p) return "Je n'ai pas encore votre position, monsieur.";
+    const l = (await wikiNear(p, 10000, 60)).slice(0, 4);
+    if (!l.length) return "Rien de remarquable dans les 10 kilomètres, d'après Wikipédia.";
+    TG.cur = l[0]; TG.curAt = Date.now();
+    holo('À voir autour', '<ul>' + l.map(x => `<li><b>${esc(x.title)}</b> · ${fmtDist(x.dist)}</li>`).join('') + '</ul>', { kicker: 'Guide touristique' });
+    return 'À voir autour de vous : ' + l.map(x => `${x.title}, à ${fmtDist(x.dist)}`).join(' ; ') + '.';
+  }
+  return undefined;
+}
+
+/* ============================================================
+   BLIND TEST (Spotify sur l'appli Android, YouTube en secours)
+   ============================================================ */
+const FR_ARTISTS = /Dassin|Indochine|Dingler|France Gall|Balavoine|Images|Desireless|Paradis|Mitsouko|Goldman|Hallyday|Aznavour|François|Sardou|Jeanne Mas|NTM|Bouga|IAM|Alizée|Indila|Stromae|Louane|Aya|Gims|Zaz|Angèle|Jul|13'O|Booba|Jungeli|Capéo|Bigflo|Ferrer|Daho|Souchon|Renaud|Lévi|Cabrel|Garou|Mickey 3D|Tragédie|Mylène/;
+const BT_SONGS = `Les Champs-Élysées|Joe Dassin|1969
+L'Aventurier|Indochine|1982
+Femme libérée|Cookie Dingler|1984
+Ella, elle l'a|France Gall|1987
+Résiste|France Gall|1981
+Tous les cris les S.O.S.|Daniel Balavoine|1985
+Le Chanteur|Daniel Balavoine|1978
+Les Démons de minuit|Images|1986
+Voyage, voyage|Desireless|1986
+Joe le taxi|Vanessa Paradis|1987
+Marcia Baïla|Les Rita Mitsouko|1984
+Je te donne|Jean-Jacques Goldman|1985
+Quand la musique est bonne|Jean-Jacques Goldman|1982
+Allumer le feu|Johnny Hallyday|1998
+Que je t'aime|Johnny Hallyday|1969
+La Bohème|Charles Aznavour|1965
+Alexandrie Alexandra|Claude François|1977
+Les Lacs du Connemara|Michel Sardou|1981
+En rouge et noir|Jeanne Mas|1984
+Ma Benz|NTM|1998
+Belsunce Breakdown|Bouga|1997
+Demain c'est loin|IAM|1997
+L'École du micro d'argent|IAM|1997
+Moi Lolita|Alizée|2000
+Dernière danse|Indila|2013
+Papaoutai|Stromae|2013
+Alors on danse|Stromae|2009
+Formidable|Stromae|2013
+Tourner dans le vide|Indila|2014
+Jour 1|Louane|2015
+Djadja|Aya Nakamura|2018
+Pookie|Aya Nakamura|2019
+Bella|Maître Gims|2013
+Sapés comme jamais|Maître Gims|2015
+Je veux|Zaz|2010
+Tout oublier|Angèle|2018
+Balance ton quoi|Angèle|2019
+Tchikita|Jul|2016
+Bande organisée|13'Organisé|2020
+DNA|Booba|2015
+Petit génie|Jungeli|2023
+Ça va ça va|Claudio Capéo|2016
+Dommage|Bigflo & Oli|2017
+Le Sud|Nino Ferrer|1975
+Tombé pour la France|Étienne Daho|1985
+Foule sentimentale|Alain Souchon|1993
+Hexagone|Renaud|1975
+Mistral gagnant|Renaud|1985
+L'Envie d'aimer|Daniel Lévi|2000
+Je l'aime à mourir|Francis Cabrel|1979
+Seul|Garou|2000
+J'ai demandé à la lune|Indochine|2002
+Respire|Mickey 3D|2003
+Hey Oh|Tragédie|2003
+Désenchantée|Mylène Farmer|1991
+Libertine|Mylène Farmer|1986
+Billie Jean|Michael Jackson|1982
+Thriller|Michael Jackson|1982
+Beat It|Michael Jackson|1982
+Like a Prayer|Madonna|1989
+Take On Me|a-ha|1985
+Africa|Toto|1982
+Don't Stop Me Now|Queen|1978
+Bohemian Rhapsody|Queen|1975
+Another One Bites the Dust|Queen|1980
+Sweet Child O' Mine|Guns N' Roses|1987
+Highway to Hell|AC/DC|1979
+Back in Black|AC/DC|1980
+Smoke on the Water|Deep Purple|1972
+Hotel California|Eagles|1976
+Stayin' Alive|Bee Gees|1977
+Dancing Queen|ABBA|1976
+Billie Jean|Michael Jackson|1982
+Livin' on a Prayer|Bon Jovi|1986
+Eye of the Tiger|Survivor|1982
+Girls Just Want to Have Fun|Cyndi Lauper|1983
+Sweet Dreams|Eurythmics|1983
+Every Breath You Take|The Police|1983
+Smells Like Teen Spirit|Nirvana|1991
+Wonderwall|Oasis|1995
+Zombie|The Cranberries|1994
+Losing My Religion|R.E.M.|1991
+Wannabe|Spice Girls|1996
+...Baby One More Time|Britney Spears|1998
+Blue (Da Ba Dee)|Eiffel 65|1998
+Around the World|Daft Punk|1997
+One More Time|Daft Punk|2000
+Get Lucky|Daft Punk|2013
+Seven Nation Army|The White Stripes|2003
+Mr. Brightside|The Killers|2004
+Crazy in Love|Beyoncé|2003
+Hey Ya!|OutKast|2003
+In da Club|50 Cent|2003
+Lose Yourself|Eminem|2002
+Without Me|Eminem|2002
+Toxic|Britney Spears|2003
+Umbrella|Rihanna|2007
+Rolling in the Deep|Adele|2010
+Someone Like You|Adele|2011
+Poker Face|Lady Gaga|2008
+Bad Romance|Lady Gaga|2009
+Titanium|David Guetta|2011
+Wake Me Up|Avicii|2013
+Levels|Avicii|2011
+Happy|Pharrell Williams|2013
+Uptown Funk|Mark Ronson|2014
+Shape of You|Ed Sheeran|2017
+Despacito|Luis Fonsi|2017
+Blinding Lights|The Weeknd|2019
+Bad Guy|Billie Eilish|2019
+Dance Monkey|Tones and I|2019
+Levitating|Dua Lipa|2020
+As It Was|Harry Styles|2022
+Flowers|Miley Cyrus|2023
+Believer|Imagine Dragons|2017
+Radioactive|Imagine Dragons|2012
+Viva la Vida|Coldplay|2008
+Yellow|Coldplay|2000
+Numb|Linkin Park|2003
+In the End|Linkin Park|2000
+Chop Suey!|System of a Down|2001
+Thunderstruck|AC/DC|1990
+Enter Sandman|Metallica|1991
+Gangsta's Paradise|Coolio|1995
+Still D.R.E.|Dr. Dre|1999
+California Love|2Pac|1995
+Moonlight Shadow|Mike Oldfield|1983
+Gimme! Gimme! Gimme!|ABBA|1979
+Rasputin|Boney M.|1978
+Daddy Cool|Boney M.|1976
+I Will Survive|Gloria Gaynor|1978
+Le Freak|Chic|1978
+Superstition|Stevie Wonder|1972
+I Want to Break Free|Queen|1984
+Under Pressure|Queen|1981
+Pump It|The Black Eyed Peas|2005
+I Gotta Feeling|The Black Eyed Peas|2009
+Gangnam Style|PSY|2012
+Lean On|Major Lazer|2015
+Calm Down|Rema|2022
+Espresso|Sabrina Carpenter|2024`.split('\n').filter((l, i, a) => a.indexOf(l) === i).map(l => { const [t, a, y] = l.split('|'); return { t, a, y: +y, fr: FR_ARTISTS.test(a) }; });
+const BT = { on: false, round: 0, max: 10, score: 0, song: null, foundA: false, foundT: false, timer: 0, hint: 0, used: [], cat: '', web: false };
+function btNorm(s) { return norm(s || '').replace(/\(.*?\)|\[.*?\]|feat\..*$| - .*$/g, ' ').replace(/[^a-z0-9 ]/g, ' ').replace(/\b(the|le|la|les|l|de|du|des|a|un|une)\b/g, ' ').replace(/\s+/g, ' ').trim(); }
+function btHit(ans, target) {
+  const a = ' ' + btNorm(ans) + ' ', tg = btNorm(target); if (!tg) return false;
+  if (a.indexOf(' ' + tg + ' ') >= 0) return true;
+  const w = tg.split(' ').filter(x => x.length > 2); if (!w.length) return false;
+  const hit = w.filter(x => a.indexOf(' ' + x + ' ') >= 0).length;
+  return hit / w.length >= 0.67 || (w.length >= 2 && w[w.length - 1].length >= 5 && a.indexOf(' ' + w[w.length - 1] + ' ') >= 0 && hit >= 1 && target === BT.song.a);
+}
+function btPool(cat) {
+  let l = BT_SONGS;
+  const c = norm(cat || '');
+  if (/francais|francaise|france|fr\b/.test(c)) l = l.filter(s => s.fr); else if (/anglais|international|us\b|english/.test(c)) l = l.filter(s => !s.fr);
+  const dec = c.match(/(?:annees )?(19)?([0-9]0)s?\b/); if (dec) { const d = +dec[2], y0 = d >= 30 ? 1900 + d : 2000 + d; const f = l.filter(s => s.y >= y0 && s.y < y0 + 10); if (f.length >= 5) l = f; }
+  if (/rap|hip hop/.test(c)) l = l.filter(s => /NTM|IAM|Bouga|Booba|Jul|13'O|Eminem|50 Cent|Dr\. Dre|2Pac|Coolio|OutKast|Bigflo|Gims|Aya|Jungeli/.test(s.a));
+  if (/rock|metal/.test(c)) l = l.filter(s => /Queen|AC\/DC|Deep Purple|Eagles|Guns|Bon Jovi|Nirvana|Oasis|Cranberries|R\.E\.M|White Stripes|Killers|Linkin|System|Metallica|Imagine|Coldplay|Indochine|Survivor|Toto|Police/.test(s.a));
+  return l.length >= 5 ? l : BT_SONGS;
+}
+async function btPlay(song) {
+  const q = song.t + ' ' + song.a;
+  if (MEDIA && ms.granted) { await MEDIA.playSearch({ query: q, focus: 'track', title: song.t, artist: song.a }); return true; }
+  try { const l = await ytSearch(q + ' audio', false); if (!l.length) return false;
+    $('btFrame').src = 'https://www.youtube.com/embed/' + l[0].id + '?autoplay=1&playsinline=1&start=20&enablejsapi=1&origin=' + encodeURIComponent(location.origin); BT.web = true; return true; } catch (e) { return false; }
+}
+function btStop() { if (MEDIA && !BT.web) MEDIA.control({ action: 'pause' }).catch(() => {}); if (BT.web) $('btFrame').src = 'about:blank'; }
+function btPanel() {
+  const s = BT.song, done = !BT.on || !s;
+  holo('Blind test', `<div style="text-align:center"><div style="font-size:2.4em;font-weight:700;letter-spacing:.05em">${BT.score} pt${BT.score > 1 ? 's' : ''}</div>
+    <p class="label">Manche ${Math.min(BT.round, BT.max)} / ${BT.max}${BT.cat ? ' · ' + esc(BT.cat) : ''}</p>
+    <p>Artiste : <b>${s && (BT.foundA || BT.reveal) ? esc(s.a) : '???'}</b><br>Titre : <b>${s && (BT.foundT || BT.reveal) ? esc(s.t) : '???'}</b></p>
+    <p class="note">${done ? '' : 'Dites l\'artiste ou le titre · « indice » · « passe » · « arrête le blind test »'}</p></div>`, { kicker: 'Jarvis · jeu', ms: 0 });
+}
+async function btNext() {
+  clearTimeout(BT.timer); clearTimeout(BT.hint);
+  if (BT.round >= BT.max) return btEnd();
+  BT.round++; BT.foundA = BT.foundT = false; BT.reveal = false;
+  const pool = btPool(BT.cat).filter(s => BT.used.indexOf(s.t) < 0); const song = pool[Math.floor(Math.random() * pool.length)] || BT_SONGS[0];
+  BT.used.push(song.t); BT.song = song; btPanel();
+  await speakAsync(BT.round === 1 ? 'Premier extrait. À vous, monsieur.' : BT.round === BT.max ? 'Dernier extrait !' : pick(['Extrait suivant.', 'On enchaîne.', 'Manche ' + BT.round + '.', 'Écoutez bien.']));
+  const ok = await btPlay(song).catch(() => false);
+  if (!ok) { BT.on = false; btPanel(); say(MEDIA ? "Spotify ne répond pas, monsieur. Ouvrez Spotify une fois, puis relancez le blind test." : "Pour le blind test, il me faut l'appli Android avec Spotify, ou une clé YouTube dans les réglages."); return; }
+  BT.hint = setTimeout(() => { if (BT.on && BT.song === song && !(BT.foundA && BT.foundT)) say(btHintText(song)); }, 17000);
+  BT.timer = setTimeout(() => { if (BT.on && BT.song === song) btReveal('Temps écoulé.'); }, 32000);
+}
+const deA = a => /^Les /.test(a) ? 'des ' + a.slice(4) : /^Le /.test(a) ? 'du ' + a.slice(3) : /^[AEIOUÉaeiou]/.test(a) ? 'd\'' + a : 'de ' + a;
+function btHintText(s) {
+  return pick([`Indice : ${s.fr ? 'un titre français' : 'un titre international'} de ${s.y}.`, `Indice : l'artiste commence par « ${s.a.replace(/^(The |Les |Le |La )/, '')[0]} ».`, `Indice : sorti dans les années ${String(s.y).slice(2, 3)}0.`]);
+}
+function btReveal(prefix) {
+  const s = BT.song; if (!s) return; clearTimeout(BT.timer); clearTimeout(BT.hint); BT.reveal = true; btPanel();
+  btStop(); const msg = `${prefix ? prefix + ' ' : ''}C'était ${s.t}, ${deA(s.a)}.`;
+  speakAsync(msg).then(() => { if (BT.on) setTimeout(() => btNext(), 1200); });
+}
+function btEnd() {
+  BT.on = false; btStop(); clearTimeout(BT.timer); clearTimeout(BT.hint); BT.song = null; btPanel();
+  const best = store.get('btBest', 0), max = BT.max * 2, rec = !BT.early && BT.score > best; if (rec) store.set('btBest', BT.score);
+  say(`Fin du blind test : ${BT.score} point${BT.score > 1 ? 's' : ''} sur ${max}. ` + (rec ? 'Nouveau record, monsieur !' : BT.score >= max * 0.7 ? 'Remarquable, monsieur.' : BT.score >= max * 0.4 ? 'Honorable.' : 'Nous dirons que la route demandait toute votre attention.'));
+}
+function blindLocal(q) {
+  const t = norm(q).replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').trim(), cmd = t.replace(/^jarvis /, '');
+  let m = cmd.match(/^(?:lance|fais|on fait|demarre|commence|joue)(?: moi| nous)? (?:un |une partie de )?(?:blind ?test|blindtest|quiz musical)(?: (?:en |de |des |sur |du )?(.+))?$/);
+  if (m) {
+    Object.assign(BT, { on: true, round: 0, max: 10, score: 0, used: [], cat: (m[1] || '').replace(/\bannees\b/, 'années').replace(/\bfrancais(e?)\b/, 'français$1'), web: false, early: false });
+    if (videoOpen()) closeVideo();
+    speakAsync(`Blind test${BT.cat ? ' ' + BT.cat : ''}, ${BT.max} extraits. Un point pour l'artiste, un point pour le titre. Pas besoin de dire Jarvis : répondez directement.`).then(() => btNext());
+    return true;
+  }
+  if (!BT.on || !BT.song) return false;
+  if (/^(arrete|stop|stoppe|fin|termine|quitte)( le)? (blind ?test|jeu|partie)$|^(on arrete|j arrete|stop le jeu)$/.test(cmd)) { BT.max = BT.round; BT.early = true; btEnd(); return true; }
+  if (/^(indice|un indice|aide|aide moi)$/.test(cmd)) { say(btHintText(BT.song)); return true; }
+  if (/^(score|le score|combien j ai)( de points)?$/.test(cmd)) { say(`${BT.score} point${BT.score > 1 ? 's' : ''}, manche ${BT.round} sur ${BT.max}.`); return true; }
+  if (/^(passe|je passe|suivant|suivante|je sais pas|je ne sais pas|aucune idee|joker)$/.test(cmd)) { btReveal(''); return true; }
+  const s = BT.song, real = (MEDIA && ms.active && !BT.web) ? { t: ms.title, a: ms.artist } : {};
+  const gotA = !BT.foundA && (btHit(cmd, s.a) || (real.a && btHit(cmd, real.a))), gotT = !BT.foundT && (btHit(cmd, s.t) || (real.t && btHit(cmd, real.t)));
+  if (gotA || gotT) {
+    if (gotA) { BT.foundA = true; BT.score++; } if (gotT) { BT.foundT = true; BT.score++; }
+    btPanel();
+    if (BT.foundA && BT.foundT) { clearTimeout(BT.timer); clearTimeout(BT.hint); BT.reveal = true; btStop(); speakAsync(pick(['Bravo, monsieur !', 'Impeccable.', 'Exactement !', 'Parfait, vous m\'impressionnez.']) + ` ${s.t}, ${deA(s.a)}.`).then(() => { if (BT.on) setTimeout(btNext, 1000); }); }
+    else say(gotA ? pick(['Exact pour l\'artiste ! Et le titre ?', 'Bon artiste ! Le titre, maintenant ?']) : pick(['Bon titre ! Et l\'artiste ?', 'C\'est le bon titre. L\'artiste ?']));
+    return true;
+  }
+  if (/^jarvis /.test(t)) { say(pick(['Non, ce n\'est pas ça.', 'Raté, monsieur.', 'Pas tout à fait.'])); return true; }
+  return true; // pendant le jeu, les phrases sans « Jarvis » sont des réponses (ou les paroles de la chanson) : on les ignore
+}
+
 // Actions d'écran que Jarvis peut faire sur demande (sans requête Gemini pour les plus courantes)
 function mapOverview() {
   if (!nav.map || !nav.line || !nav.line.length) return false;
@@ -2844,6 +3139,7 @@ const MEDIA = NATIVE ? window.Capacitor.Plugins.JarvisMedia : null;
 let ms = { granted: false, active: false, at: Date.now() };
 const mmss = x => Math.floor(x / 60) + ':' + String(Math.floor(x % 60)).padStart(2, '0');
 function musicView() {
+  if (BT.on && BT.song && !BT.reveal) return { title: '??? · Blind test', artist: 'Trouvez l\'artiste ou le titre', pos: 0, dur: 0, playing: true, art: null, ang: 135 };
   if (!MEDIA) { const tr = TRACKS[music.i]; return { title: tr.t, artist: tr.a, pos: music.pos, dur: tr.d, playing: music.playing, art: null, ang: music.i * 67 + 120 }; }
   if (!ms.granted) return { title: 'Accès à la musique', artist: 'Touchez ici pour autoriser Jarvis', pos: 0, dur: 0, playing: false, art: null, ang: 135 };
   if (!ms.active) return { title: 'Aucune musique en cours', artist: 'Lancez Spotify, YouTube Music, Deezer…', pos: 0, dur: 0, playing: false, art: null, ang: 135 };
@@ -3364,6 +3660,7 @@ const AI_TOOLS = [
   { name: 'itineraire_options', description: "Modifie l'itinéraire en cours : éviter ou non autoroutes et péages, le plus rapide ou le plus court, ajouter ou retirer une ville de passage, choisir un des itinéraires possibles. Les options non précisées restent inchangées ; pour revenir au plus rapide sans restriction, mettre eviter_autoroute=false et eviter_peage=false.", parameters: { type: 'object', properties: { eviter_autoroute: { type: 'boolean' }, eviter_peage: { type: 'boolean' }, preference: { type: 'string', enum: ['rapide', 'court'] }, passer_par: { type: 'string' }, retirer_etape: { type: 'boolean' }, alternative: { type: 'integer', description: "Numéro de l'itinéraire possible à prendre (1 = premier)" } } } },
   { name: 'annuler_navigation', description: 'Arrête le guidage en cours.' },
   { name: 'lancer_video', description: "Cherche et lit une vidéo YouTube dans l'écran de Jarvis (clip, bande-annonce, émission, chaîne en direct). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher sur YouTube' }, direct: { type: 'boolean', description: 'true pour une chaîne ou un événement en direct' } }, required: ['recherche'] } },
+  { name: 'blind_test', description: "Lance un blind test musical (10 extraits) ; categorie facultative : années 80, rap, rock, français, international…", parameters: { type: 'object', properties: { categorie: { type: 'string' } } } },
   { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
   { name: 'mode_dna', description: 'Change le mode d\'affichage DNA : D = Dynamic (sport, rouge), N = Natural (normal), A = All-weather (pluie).', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['D', 'N', 'A'] } }, required: ['mode'] } },
@@ -3398,6 +3695,7 @@ const AI_IMPL = {
   },
   annuler_navigation: async () => { clearRoute(); return { ok: true }; },
   lancer_video: async a => ({ ok: true, resultat: await openVideo({ q: a.recherche || '', live: !!a.direct }) }),
+  blind_test: async a => { blindLocal('lance un blind test' + (a.categorie ? ' ' + a.categorie : '')); return { ok: true, lance: true }; },
   jouer_musique: async a => playMusic({ query: a.recherche, focus: { titre: 'track', artiste: 'artist', album: 'album', playlist: 'playlist' }[a.type] || 'any', label: a.recherche }),
   musique: async a => { musicCmd(a.action); await new Promise(r => setTimeout(r, 900)); const v = musicView(); return { ok: true, titre: v.title, artiste: v.artist, en_lecture: v.playing }; },
   mode_dna: async a => { setDna(a.mode, true); modeTransition(a.mode); return { ok: true, mode: a.mode }; },
@@ -3480,6 +3778,7 @@ function openSettings(msg) {
     <label class="chk"><input type="checkbox" id="sSounds"> Sons du mode Sport (coup de gaz à l'activation)</label>
     <label class="chk"><input type="checkbox" id="sMap3d"> Carte en 3D (bâtiments en relief ; décochez si la tablette rame)</label>
     <label class="chk"><input type="checkbox" id="sFlash"> Flash info : annoncer les alertes et directs importants (franceinfo, toutes les 10 min)</label>
+    <label class="chk"><input type="checkbox" id="sGuide"> Guide touristique : me signaler châteaux, lacs, sommets et monuments sur la route (Wikipédia)</label>
     <label class="chk"><input type="checkbox" id="sBreaks"> Copilote : me proposer une pause (après 2 h de route, 1 h la nuit)</label>
     <label class="chk"><input type="checkbox" id="sMsg2"> Lire mes messages à voix haute (WhatsApp, SMS…)</label>
     <label>Clé YouTube (recherche de vidéos ; vide = essaie la clé Gemini)<input class="in" id="sYt" type="password" autocomplete="off" spellcheck="false" placeholder="Clé « YouTube Data API v3 »"></label>
@@ -3500,10 +3799,10 @@ function openSettings(msg) {
     return `<div data-state="${st}"><span>${m.replace('gemini-', 'Gemini ').replace('-flash-lite', ' Flash-Lite').replace('-flash', ' Flash')}</span><b>${n} / ${max}</b><div class="bar"><i style="width:${Math.min(100, n / max * 100).toFixed(0)}%"></i></div></div>`; }).join('')
     + `<p class="note">Requêtes comptées sur cet appareil aujourd'hui. Remise à zéro à ${aiResetTime()}.</p>`;
   $('sKey').value = AI.cfg.key; $('sModel').value = AI.cfg.model; $('sBrief').checked = AI.cfg.briefing; $('sVoice').checked = voiceOn;
-  $('sWake').checked = !!AI.cfg.wake; $('sWake').disabled = !NATIVE; $('sSpeed').checked = AI.cfg.speedVoice !== false; $('sSounds').checked = AI.cfg.sounds !== false; $('sBreaks').checked = AI.cfg.breaks !== false; $('sFlash').checked = !!AI.cfg.flash; $('sMap3d').checked = AI.cfg.map3d !== false; $('sQuiet').checked = AI.cfg.quietBeep !== false; $('sMsg2').checked = !!AI.cfg.messages; $('sMsg2').disabled = !NATIVE;
+  $('sWake').checked = !!AI.cfg.wake; $('sWake').disabled = !NATIVE; $('sSpeed').checked = AI.cfg.speedVoice !== false; $('sSounds').checked = AI.cfg.sounds !== false; $('sBreaks').checked = AI.cfg.breaks !== false; $('sGuide').checked = !!AI.cfg.guide; $('sFlash').checked = !!AI.cfg.flash; $('sMap3d').checked = AI.cfg.map3d !== false; $('sQuiet').checked = AI.cfg.quietBeep !== false; $('sMsg2').checked = !!AI.cfg.messages; $('sMsg2').disabled = !NATIVE;
   $('sYt').value = AI.cfg.ytKey || '';
   const save = () => {
-    AI.cfg = { key: $('sKey').value.trim(), model: $('sModel').value, briefing: $('sBrief').checked, wake: $('sWake').checked, speedVoice: $('sSpeed').checked, messages: $('sMsg2').checked, sounds: $('sSounds').checked, breaks: $('sBreaks').checked, flash: $('sFlash').checked, map3d: $('sMap3d').checked, quietBeep: $('sQuiet').checked, ytKey: $('sYt').value.trim() };
+    AI.cfg = { key: $('sKey').value.trim(), model: $('sModel').value, briefing: $('sBrief').checked, wake: $('sWake').checked, speedVoice: $('sSpeed').checked, messages: $('sMsg2').checked, sounds: $('sSounds').checked, breaks: $('sBreaks').checked, flash: $('sFlash').checked, map3d: $('sMap3d').checked, quietBeep: $('sQuiet').checked, ytKey: $('sYt').value.trim(), guide: $('sGuide').checked };
     apply3d();
     store.set('ai', AI.cfg); setVoice($('sVoice').checked); AI.hist = [];
     if (mic.wake !== AI.cfg.wake) setWake(AI.cfg.wake);
@@ -3880,10 +4179,11 @@ async function wakeLoop() {
     mic.errors = 0;
     const cmd = wakeMatch(txt);
     // réponse attendue : juste après « Jarvis », ou quand Jarvis vient de poser une question (« je l'ajoute ? », « je l'envoie ? »)
-    const expecting = mic.waitCmd || Date.now() < speech.followUntil || pendingReply || (BRK.pending && Date.now() - BRK.pending.at < 60000);
+    const expecting = (BT.on && BT.song && !BT.reveal) || mic.waitCmd || Date.now() < speech.followUntil || pendingReply || (BRK.pending && Date.now() - BRK.pending.at < 60000);
     if (cmd == null && !expecting) { micUi('wake', 'Dites « Jarvis… »'); continue; } // conversation dans la voiture : ignorée
     const q = cmd != null ? cmd : txt;
     mic.waitCmd = false; speech.followUntil = 0;
+    if (BT.on && cmd == null) { ask(q); continue; } // blind test : réponse directe, sans bip ni attente
     if (q.length > 2) { chime(); speakUntil = Date.now() + 30000; mic.awaitAnswer = true; mic.askAt = Date.now(); mic.awaitUntil = Date.now() + 25000; ask(q); }
     else { mic.waitCmd = true; chime(); speakUntil = Date.now() + 30000; await speakAsync(pick(['Oui, monsieur ?', 'Monsieur ?', 'Je vous écoute, monsieur.', 'À votre service, monsieur.', 'Je suis là, monsieur.'])); speech.followUntil = Date.now() + 8000; }
   }
@@ -4553,7 +4853,7 @@ const UPD_INSTALL_RX = /(installe|lance|fais|telecharge).*(mise a jour|derniere 
 const UPD_CHECK_RX = /(y a|il y a|est ce qu).*(mise a jour|nouvelle version)|verifie.*(mise a jour|version)|quelle version/;
 function isQuickCommand(q) {
   const t = norm(q).replace(/[!?.,]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^jarvis /, '').replace(/ (stp|s il te plait|s il vous plait)$/, '');
-  return !!parseVideo(q) || !!parsePlay(q) || !!uiLocal(t.replace(/'/g, ' ')) || /^(etat moteur|diagnostic|entretien|actualites|mode demo|mode simulation)$/.test(t) || LIVE_RX.test(t)
+  return /blind ?test|quiz musical|guide touristique|a voir autour/.test(t) || !!parseVideo(q) || !!parsePlay(q) || !!uiLocal(t.replace(/'/g, ' ')) || /^(etat moteur|diagnostic|entretien|actualites|mode demo|mode simulation)$/.test(t) || LIVE_RX.test(t)
     || /^(ferme|fermer|cache|retire|enleve)( la| le| les| tout| ca)?( fenetre| galerie| photos?)?$/.test(t)
     || FUEL_RX.test(t) || UPD_INSTALL_RX.test(t) || UPD_CHECK_RX.test(t)
     || /^(passe |mets |active |bascule )?(en |le )?mode (sport|dynamic|d|pluie|all ?weather|a|normal|natural|n|nuit|jour)$/.test(t)
@@ -4565,6 +4865,13 @@ function isQuickCommand(q) {
 }
 function ask(q) {
   q = q.trim(); if (!q) return; addMsg(q, true);
+  if (blindLocal(q)) return;
+  { const gt = norm(q).replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').trim().replace(/^jarvis /, '');
+    if (/guide|a voir|a visiter|m en plus|en savoir plus|plus de details/.test(gt)) { const done = guideLocal(gt).then(r => { if (r === undefined) return false; if (r) say(r); return true; }).catch(() => false);
+      done.then(ok => { if (!ok) askRest(q); }); return; } }
+  askRest(q);
+}
+function askRest(q) {
   if (breakLocal(q)) return;
   if (messagesLocal(q)) return;
   const g = galleryLocal(q); if (g) { setTimeout(() => say(g), 150); return; }
