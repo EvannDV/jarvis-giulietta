@@ -1868,7 +1868,7 @@ function restyleMap() { // changement de mode DNA : on recolore sans recharger l
   set('b3d', 'fill-extrusion-color', ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 6], 0, c.b0, 40, c.b1]);
   set('names', 'text-color', c.label); set('names', 'text-halo-color', c.halo);
 }
-/* YouTube dans Jarvis (lecteur officiel intégré) — seulement à l'arrêt */
+/* YouTube dans Jarvis (lecteur officiel intégré) — aussi en roulant, pour la passagère */
 const CHANNELS = ['tf1', 'france 2', 'france 3', 'france 4', 'france 5', 'france info', 'franceinfo', 'france 24', 'canal plus', 'canal ?\\+', 'canal plus sport', 'canal ?\\+ ?sport', 'c8', 'rmc sport( \\d)?', 'dazn', 'tf1 series films', '6ter', 'nrj 12', 'cstar', 'arte', 'm6', 'w9', 'tmc', 'tfx', 'lcp', 'bfm ?tv', 'bfm', 'cnews', 'lci', 'euronews', 'gulli', 'rmc story', 'l equipe', 'rmc sport', 'bein sports?( \\d)?', 'eurosport( \\d)?'];
 const CHAN_RX = new RegExp('^(' + CHANNELS.join('|') + ')( en direct| en live)?$');
 function parseVideo(q) {
@@ -1962,8 +1962,6 @@ function mwEpisode(delta) { // « épisode suivant / précédent » pendant une 
   return `Saison ${c.s}, épisode ${c.e}.`;
 }
 async function openVideo(v) {
-  const sp = S().speed;
-  if (sp != null && sp > 5) return "Seulement à l'arrêt, monsieur. Demandez-le-moi quand la voiture est immobilisée.";
   if (v.mw) return openMewdew(v);
   $('tvExt').textContent = 'Ouvrir dans YouTube'; mwUrl = '';
   let list;
@@ -1988,7 +1986,6 @@ function closeVideo(keep) {
   if ($('tv').hidden) return false; if (!keep) mwEp = null; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
 $('tvClose').addEventListener('click', closeVideo);
 $('tvExt').addEventListener('click', () => { if (mwUrl) { window.open(mwUrl, '_blank'); return; } const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
-setInterval(() => { const sp = S().speed; if (sp != null && sp > 10 && closeVideo()) say('Vidéo coupée : la voiture roule, monsieur.'); }, 2000);
 /* ============================================================
    GUIDE TOURISTIQUE (Wikipédia, à activer dans les réglages)
    ============================================================ */
@@ -3722,7 +3719,7 @@ const AI_TOOLS = [
   { name: 'itineraire_details', description: "Détails de l'itinéraire en cours et des itinéraires possibles : distance, durée, kilomètres d'autoroute, péages, grands axes (A7, N7…). Affiche la comparaison à l'écran." },
   { name: 'itineraire_options', description: "Modifie l'itinéraire en cours : éviter ou non autoroutes et péages, le plus rapide ou le plus court, ajouter ou retirer une ville de passage, choisir un des itinéraires possibles. Les options non précisées restent inchangées ; pour revenir au plus rapide sans restriction, mettre eviter_autoroute=false et eviter_peage=false.", parameters: { type: 'object', properties: { eviter_autoroute: { type: 'boolean' }, eviter_peage: { type: 'boolean' }, preference: { type: 'string', enum: ['rapide', 'court'] }, passer_par: { type: 'string' }, retirer_etape: { type: 'boolean' }, alternative: { type: 'integer', description: "Numéro de l'itinéraire possible à prendre (1 = premier)" } } } },
   { name: 'annuler_navigation', description: 'Arrête le guidage en cours.' },
-  { name: 'lancer_video', description: "Lit une vidéo dans l'écran de Jarvis : film, série ou chaîne de télé (mewdew), ou vidéo YouTube (clip, bande-annonce, émission). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Titre du film/série, nom de la chaîne, ou recherche YouTube' }, source: { type: 'string', enum: ['film', 'serie', 'chaine', 'youtube'] }, saison: { type: 'integer' }, episode: { type: 'integer' }, direct: { type: 'boolean', description: 'YouTube : true pour un direct' } }, required: ['recherche', 'source'] } },
+  { name: 'lancer_video', description: "Lit une vidéo dans l'écran de Jarvis : film, série ou chaîne de télé (mewdew), ou vidéo YouTube (clip, bande-annonce, émission). Autorisé en roulant : c'est pour la passagère.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Titre du film/série, nom de la chaîne, ou recherche YouTube' }, source: { type: 'string', enum: ['film', 'serie', 'chaine', 'youtube'] }, saison: { type: 'integer' }, episode: { type: 'integer' }, direct: { type: 'boolean', description: 'YouTube : true pour un direct' } }, required: ['recherche', 'source'] } },
   { name: 'blind_test', description: "Lance un blind test musical (10 extraits) ; categorie facultative : années 80, rap, rock, français, international…", parameters: { type: 'object', properties: { categorie: { type: 'string' } } } },
   { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
