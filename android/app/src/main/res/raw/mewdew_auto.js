@@ -20,6 +20,21 @@
     if (profilePage()) { var want = ''; try { want = localStorage.getItem('jarvisProfil') || ''; } catch (e) {}
       if (want) { var els = document.querySelectorAll('a,button,[role=button],[tabindex],li,div'); for (var i = 0; i < els.length; i++) if (txt(els[i]) === want) { tap(clickable(els[i]) || els[i]); break; } }
       return; }
+    // 1 bis. « Avant la lecture » : on ouvre les 3 publicités l'une après l'autre, puis la vidéo démarre seule
+    var ads = document.querySelectorAll('a,button,[role=button]'), adBtn = null;
+    for (var z = 0; z < ads.length; z++) if (/ouvrir la publicit/i.test(txt(ads[z]))) { adBtn = ads[z]; break; }
+    if (adBtn) {
+      var now = Date.now(), lbl = txt(adBtn);
+      if (lbl !== A.adLabel || now - (A.adAt || 0) > 9000) { // un clic par publicité (nouveau numéro), ou nouvel essai après 9 s
+        if (A.adTries == null || lbl !== A.adLabel) A.adTries = 0;
+        if (A.adTries < 4) { A.adTries++; A.adLabel = lbl; A.adAt = now; tap(adBtn);
+          setTimeout(function () { // comme si l'on revenait de l'onglet de pub
+            try { window.dispatchEvent(new Event('blur')); } catch (e) {}
+            setTimeout(function () { try { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); } catch (e) {} }, 1200);
+          }, 1500); }
+      }
+      return;
+    }
     // 2. page de lecture : on signale le numéro, on complète saison/épisode, on lance la vidéo
     var m = location.pathname.match(/\/lecture\/(m|s)-(\d+)/);
     if (m) {

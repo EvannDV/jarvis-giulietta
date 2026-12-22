@@ -78,8 +78,9 @@ public class PlayerActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setSupportMultipleWindows(false); // pas de fenêtres pop-up publicitaires
-        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        // les pubs « avant la lecture » s'ouvrent dans un nouvel onglet : on l'ouvre en arrière-plan, invisible, puis on le referme
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setUserAgentString(s.getUserAgentString().replace("; wv", ""));
@@ -99,6 +100,20 @@ public class PlayerActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @SuppressLint("SetJavaScriptEnabled")
+            @Override
+            public boolean onCreateWindow(WebView v, boolean dialog, boolean gesture, android.os.Message msg) {
+                final WebView pop = new WebView(PlayerActivity.this);
+                pop.getSettings().setJavaScriptEnabled(true);
+                pop.getSettings().setDomStorageEnabled(true);
+                pop.setWebViewClient(new WebViewClient());
+                pop.setAlpha(0f);
+                root.addView(pop, 0, new FrameLayout.LayoutParams(dp(2), dp(2)));
+                ((WebView.WebViewTransport) msg.obj).setWebView(pop);
+                msg.sendToTarget();
+                root.postDelayed(() -> { try { root.removeView(pop); pop.destroy(); } catch (Exception ignored) {} }, 9000);
+                return true;
+            }
             @Override
             public void onShowCustomView(View view, CustomViewCallback cb) {
                 fsCallback = cb; fullscreen.addView(view, new FrameLayout.LayoutParams(-1, -1)); fullscreen.setVisibility(View.VISIBLE); hideBars();
