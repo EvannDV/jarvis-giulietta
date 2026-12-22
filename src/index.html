@@ -1921,9 +1921,14 @@ function mwSlug(q) {
   return MW_SLUG[k] || k.replace(/\+/g, ' plus').trim().replace(/\s+/g, '-');
 }
 async function tmdbFromWikidata(title, serie) {
-  const W = 'https://www.wikidata.org/w/api.php?format=json&origin=*';
-  const sr = await fetch(`${W}&action=wbsearchentities&type=item&limit=8&language=fr&uselang=fr&search=${encodeURIComponent(title)}`).then(r => r.json());
-  const ids = (sr.search || []).map(x => x.id); if (!ids.length) return null;
+  const W = 'https://www.wikidata.org/w/api.php?format=json&origin=*', prop0 = serie ? 'P4983' : 'P4947';
+  // recherche plein texte (mots dans n'importe quel ordre), limitée aux fiches qui ont un numéro TMDB
+  const clean = norm(title).replace(/[^a-z0-9 ]/g, ' ').replace(/\b(le|la|les|l|un|une|des|du|de|d|film|serie|the)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  let ids = [];
+  try { const sr = await fetch(`${W}&action=query&list=search&srlimit=8&srsearch=${encodeURIComponent(clean + ' haswbstatement:' + prop0)}`).then(r => r.json());
+    ids = ((sr.query && sr.query.search) || []).map(x => x.title).filter(x => /^Q\d+$/.test(x)); } catch (e) {}
+  if (!ids.length) { const sr = await fetch(`${W}&action=wbsearchentities&type=item&limit=8&language=fr&uselang=fr&search=${encodeURIComponent(title)}`).then(r => r.json()); ids = (sr.search || []).map(x => x.id); }
+  if (!ids.length) return null;
   const en = await fetch(`${W}&action=wbgetentities&props=claims|labels&languages=fr|en&ids=${ids.join('|')}`).then(r => r.json());
   const prop = serie ? 'P4983' : 'P4947';
   for (const id of ids) { const e = en.entities && en.entities[id], c = e && e.claims && e.claims[prop];
@@ -1943,18 +1948,27 @@ async function openMewdew(v) {
       url += `?s=${se}&e=${ep}`; titre += ` · S${se} É${ep}`;
     } else mwEp = null;
   }
-  $('tvKicker').textContent = v.mw === 'tv' ? 'Télévision' : v.mw === 'serie' ? 'Série' : 'Film'; $('tvTitle').textContent = titre;
-  $('tvExt').textContent = 'Ouvrir dans le navigateur'; mwUrl = url;
-  $('tvFrame').src = url; $('tv').hidden = false; yt.list = [];
+  mwUrl = url; yt.list = [];
+  if (PLAYER) { mwNative = true; closeVideo(true); PLAYER.open({ url, title: titre }); } // vraie fenêtre plein écran : mewdew refuse d'être affiché dans une page
+  else {
+    $('tvKicker').textContent = v.mw === 'tv' ? 'Télévision' : v.mw === 'serie' ? 'Série' : 'Film'; $('tvTitle').textContent = titre;
+    window.open(url, '_blank'); // le site refuse d'être affiché dans une page : nouvel onglet
+  }
   if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
   if (v.mw === 'serie' && mwEp) { const c = SERIES[mwEp.id]; return `${mwEp.titre}, saison ${c.s}, épisode ${c.e}. Bon visionnage, monsieur.`; }
   return v.mw === 'tv' ? `Voici ${titre}, monsieur.` : `Je lance « ${titre} », monsieur. Bon film.`;
 }
-let mwUrl = '', mwEp = null;
+let mwUrl = '', mwEp = null, mwNative = false;
+const PLAYER = NATIVE && window.Capacitor.Plugins.JarvisPlayer ? window.Capacitor.Plugins.JarvisPlayer : null;
+if (PLAYER) PLAYER.addListener('closed', o => { // retour dans Jarvis : on retient l'épisode où l'on s'est arrêté
+  mwNative = false; const m = String(o.url || '').match(/\/lecture\/s-(\d+)\?s=(\d+)&e=(\d+)/);
+  if (m && SERIES[m[1]]) { SERIES[m[1]].s = +m[2]; SERIES[m[1]].e = +m[3]; store.set('series', SERIES); }
+});
 function mwEpisode(delta) { // « épisode suivant / précédent » pendant une série
-  if (!mwEp || $('tv').hidden) return null;
+  if (!mwEp || (!mwNative && $('tv').hidden)) return null;
   const c = SERIES[mwEp.id]; c.e = Math.max(1, c.e + delta); store.set('series', SERIES);
-  mwUrl = `https://mewdew.xyz/lecture/s-${mwEp.id}?s=${c.s}&e=${c.e}`; $('tvFrame').src = mwUrl; $('tvTitle').textContent = `${mwEp.titre} · S${c.s} É${c.e}`;
+  mwUrl = `https://mewdew.xyz/lecture/s-${mwEp.id}?s=${c.s}&e=${c.e}`;
+  if (mwNative && PLAYER) PLAYER.open({ url: mwUrl, title: `${mwEp.titre} · S${c.s} É${c.e}` }); else { $('tvFrame').src = mwUrl; $('tvTitle').textContent = `${mwEp.titre} · S${c.s} É${c.e}`; }
   return `Saison ${c.s}, épisode ${c.e}.`;
 }
 async function openVideo(v) {
@@ -1978,8 +1992,10 @@ function videoCmd(action) { // pause | play | toggle | next | previous
   if (action === 'toggle') { yt.paused = !yt.paused; ytCmd(yt.paused ? 'pauseVideo' : 'playVideo'); return; }
   yt.paused = action === 'pause'; ytCmd(yt.paused ? 'pauseVideo' : 'playVideo');
 }
-const videoOpen = () => !$('tv').hidden;
-function closeVideo() { if ($('tv').hidden) return false; mwEp = null; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
+const videoOpen = () => !$('tv').hidden || mwNative;
+function closeVideo(keep) {
+  if (!keep && mwNative && PLAYER) { PLAYER.close(); mwNative = false; mwEp = null; return true; }
+  if ($('tv').hidden) return false; if (!keep) mwEp = null; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
 $('tvClose').addEventListener('click', closeVideo);
 $('tvExt').addEventListener('click', () => { if (mwUrl) { window.open(mwUrl, '_blank'); return; } const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
 setInterval(() => { const sp = S().speed; if (sp != null && sp > 10 && closeVideo()) say('Vidéo coupée : la voiture roule, monsieur.'); }, 2000);
