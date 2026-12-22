@@ -4464,7 +4464,9 @@ function autonomy() {
 function fuelAlerts() {
   const a = autonomy(); if (a.km == null) return;
   if (a.km > 120) { fuelWarn.k80 = fuelWarn.k40 = false; }
-  if (a.km < 80 && !fuelWarn.k80) { fuelWarn.k80 = true; say(`Réserve : environ ${a.km} kilomètres d'autonomie, monsieur. Dites « station la moins chère » si vous voulez que je cherche sur la route.`); }
+  if (a.km < 80 && !fuelWarn.k80) { fuelWarn.k80 = true; const br = fuelBrand();
+    if (br && nav.gps) askYesNo(`Réserve : environ ${a.km} kilomètres d'autonomie, monsieur. On passe par ${/^(E\.?\s?)?Leclerc|Intermarch|Auchan|Carrefour|Casino|Lidl|Super U/i.test(br) ? 'le ' : ''}${br} ${nav.route ? 'sur la route' : 'le plus proche'} ?`, () => { findStop({ type: 'station', nom: br, ou: nav.route ? 'sur_le_trajet' : 'autour', km: nav.route ? Math.max(10, a.km - 20) : null }); });
+    else say(`Réserve : environ ${a.km} kilomètres d'autonomie, monsieur. Dites « station la moins chère » si vous voulez que je cherche sur la route.`); }
   if (a.km < 40 && !fuelWarn.k40) { fuelWarn.k40 = true; say(`Plus que ${a.km} kilomètres d'autonomie. Il devient urgent de faire le plein.`); }
   if (nav.route && nav.dest) {
     const n = realNavInfo(), key = nav.dest.name;
@@ -4612,13 +4614,15 @@ async function findStop(a) {
   if (onRoute) args.dans_les_km = target ? Math.round(target * 1.6 + 8) : 60; else args.rayon_km = target ? Math.max(3, target) : (a.nom ? 10 : 4);
   if (target && onRoute) args.vers_km = target;
   setTopic('places', args);
-  const label = a.nom || a.type.replace('_', ' ');
-  let r; try { r = await searchPlaces(args); } catch (e) { say("Le service de cartes ne répond pas, monsieur."); return; }
+  let habit = false;
+  if (a.type === 'station' && !a.nom && fuelBrand()) { args.nom = fuelBrand(); habit = true; }
+  const label = args.nom || a.type.replace('_', ' ');
+  let r; try { r = await searchPlaces(args); if (habit && !r.lieux.length) { delete args.nom; habit = false; r = await searchPlaces(args); } } catch (e) { say("Le service de cartes ne répond pas, monsieur."); return; }
   if (!r.lieux.length) { say(`Je ne trouve pas de ${label} ${onRoute ? 'sur les prochains kilomètres du trajet' : 'à proximité'}, monsieur.${onRoute ? '' : ' Voulez-vous que j\'élargisse ?'}`); return; }
   const x = r.lieux[0], more = r.lieux.length > 1 ? ` J'en ai ${r.lieux.length} à l'écran.` : '';
   const where = onRoute ? `dans ${x.km} kilomètres${x.detour_m > 300 ? ', à ' + fmtDist(x.detour_m) + ' de la route' : ', directement sur la route'}` : `à ${fmtDist(x.km * 1000)}`;
   const mins = onRoute ? Math.round(x.km / avgKmh * 60) : null;
-  askYesNo(`${target && onRoute ? 'Vers ' + Math.round(a.minutes || target) + (a.minutes ? ' minutes' : ' kilomètres') + ' : ' : 'Le plus proche : '}${x.nom}, ${where}${mins && mins > 2 ? ', soit environ ' + mins + ' minutes' : ''}.${more} ${onRoute ? 'On s\'y arrête ?' : 'On y va ?'}`,
+  askYesNo(`${habit ? 'Votre ' + args.nom + ' habituel. ' : ''}${target && onRoute ? 'Vers ' + Math.round(a.minutes || target) + (a.minutes ? ' minutes' : ' kilomètres') + ' : ' : 'Le plus proche : '}${x.nom}, ${where}${mins && mins > 2 ? ', soit environ ' + mins + ' minutes' : ''}.${more} ${onRoute ? 'On s\'y arrête ?' : 'On y va ?'}`,
     async () => { const res = await goToPlace({ numero: 1, comme: onRoute ? 'etape' : 'destination' }); return res && res.ok ? (onRoute ? `C'est ajouté comme étape, monsieur. Arrivée à ${res.arrivee}.` : `En route pour ${x.nom}, arrivée à ${res.arrivee}.`) : "Je n'ai pas pu calculer l'itinéraire, monsieur."; });
 }
 
