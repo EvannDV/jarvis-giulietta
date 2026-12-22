@@ -1869,7 +1869,7 @@ function restyleMap() { // changement de mode DNA : on recolore sans recharger l
   set('names', 'text-color', c.label); set('names', 'text-halo-color', c.halo);
 }
 /* YouTube dans Jarvis (lecteur officiel intégré) — seulement à l'arrêt */
-const CHANNELS = ['tf1', 'france 2', 'france 3', 'france 4', 'france 5', 'france info', 'franceinfo', 'france 24', 'canal plus', 'c8', 'cstar', 'arte', 'm6', 'w9', 'tmc', 'tfx', 'lcp', 'bfm ?tv', 'bfm', 'cnews', 'lci', 'euronews', 'gulli', 'rmc story', 'l equipe', 'rmc sport', 'bein sports?( \\d)?', 'eurosport( \\d)?'];
+const CHANNELS = ['tf1', 'france 2', 'france 3', 'france 4', 'france 5', 'france info', 'franceinfo', 'france 24', 'canal plus', 'canal ?\\+', 'canal plus sport', 'canal ?\\+ ?sport', 'c8', 'rmc sport( \\d)?', 'dazn', 'tf1 series films', '6ter', 'nrj 12', 'cstar', 'arte', 'm6', 'w9', 'tmc', 'tfx', 'lcp', 'bfm ?tv', 'bfm', 'cnews', 'lci', 'euronews', 'gulli', 'rmc story', 'l equipe', 'rmc sport', 'bein sports?( \\d)?', 'eurosport( \\d)?'];
 const CHAN_RX = new RegExp('^(' + CHANNELS.join('|') + ')( en direct| en live)?$');
 function parseVideo(q) {
   const t = norm(q).replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').trim().replace(/^jarvis /, '').replace(/ (stp|s il te plait|s il vous plait)$/, '');
@@ -1877,11 +1877,12 @@ function parseVideo(q) {
   let m = t.match(new RegExp('^' + V + ' (.+?) (?:sur|dans|avec) (?:youtube|you tube)$')) || t.match(/^(?:youtube|you tube) (.+)$/);
   if (m) return { q: m[1].replace(/^(la video |une video |la |le |les )/, ''), live: / (en direct|en live)$/.test(m[1]) };
   m = t.match(new RegExp('^' + V + ' (?:la |une )?(?:chaine|tele|tv|television)(?: (.+))?$'));
-  if (m) return { q: (m[1] || 'franceinfo').replace(/^(de |la |le )/, '').replace(/ (en direct|en live)$/, ''), live: true };
+  if (m && m[1]) return { mw: 'tv', q: m[1].replace(/^(de |la |le )/, '').replace(/ (en direct|en live)$/, '') };
   m = t.match(new RegExp('^' + V + ' (?:le |un |la |une )?(film|serie|episode|dessin anime|video|bande annonce)(?: (?:de |du |des )?(.+))?$'));
-  if (m && m[2]) return { q: (m[1] === 'bande annonce' ? 'bande annonce ' : m[1] === 'film' ? 'film ' : '') + m[2] };
+  if (m && m[2] && /^(film|serie|episode|dessin anime)$/.test(m[1])) return { mw: m[1] === 'serie' || m[1] === 'episode' ? 'serie' : 'film', q: m[2] };
+  if (m && m[2]) return { q: (m[1] === 'bande annonce' ? 'bande annonce ' : '') + m[2] };
   m = t.match(new RegExp('^' + V + ' (?:la |le )?(.+)$'));
-  if (m && CHAN_RX.test(m[1])) return { q: m[1].replace(/ (en direct|en live)$/, ''), live: true };
+  if (m && CHAN_RX.test(m[1])) return { mw: 'tv', q: m[1].replace(/ (en direct|en live)$/, '') };
   if (m && / en direct$/.test(m[1]) && m[1].split(' ').length <= 4) return { q: m[1].replace(/ en direct$/, ''), live: true };
   return null;
 }
@@ -1902,9 +1903,43 @@ function ytShow() {
   $('tv').hidden = false;
   if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
 }
+/* mewdew : chaînes (mewdew.tv/regarder/<chaîne>) et films (mewdew.xyz/lecture/m-<n° TMDB>, trouvé via Wikidata) */
+const MW_SLUG = { 'canal plus': 'canal-plus', 'canal+': 'canal-plus', 'franceinfo': 'franceinfo', 'france info': 'franceinfo', 'bfm': 'bfm-tv', 'bfmtv': 'bfm-tv', 'l equipe': 'l-equipe', 'beinsport': 'bein-sports-1', 'bein sport': 'bein-sports-1', 'bein sports': 'bein-sports-1' };
+function mwSlug(q) {
+  let k = norm(q).replace(/[^a-z0-9+ ]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(la |le )/, '');
+  k = k.replace(/\bsports? (\d)\b/, 'sports $1').replace(/^bein sport (\d)$/, 'bein sports $1');
+  return MW_SLUG[k] || k.replace(/\+/g, ' plus').trim().replace(/\s+/g, '-');
+}
+async function tmdbFromWikidata(title, serie) {
+  const W = 'https://www.wikidata.org/w/api.php?format=json&origin=*';
+  const sr = await fetch(`${W}&action=wbsearchentities&type=item&limit=8&language=fr&uselang=fr&search=${encodeURIComponent(title)}`).then(r => r.json());
+  const ids = (sr.search || []).map(x => x.id); if (!ids.length) return null;
+  const en = await fetch(`${W}&action=wbgetentities&props=claims|labels&languages=fr|en&ids=${ids.join('|')}`).then(r => r.json());
+  const prop = serie ? 'P4983' : 'P4947';
+  for (const id of ids) { const e = en.entities && en.entities[id], c = e && e.claims && e.claims[prop];
+    if (c && c[0] && c[0].mainsnak.datavalue) return { tmdb: c[0].mainsnak.datavalue.value, titre: (e.labels.fr || e.labels.en || {}).value || title }; }
+  return null;
+}
+async function openMewdew(v) {
+  let url, titre = v.q;
+  if (v.mw === 'tv') url = 'https://mewdew.tv/regarder/' + mwSlug(v.q);
+  else {
+    let r = null; try { r = await tmdbFromWikidata(v.q, v.mw === 'serie'); } catch (e) {}
+    if (!r) return `Je ne trouve pas « ${v.q} » dans le catalogue, monsieur. Essayez avec le titre exact.`;
+    url = `https://mewdew.xyz/lecture/${v.mw === 'serie' ? 's' : 'm'}-${r.tmdb}`; titre = r.titre;
+  }
+  $('tvKicker').textContent = v.mw === 'tv' ? 'Télévision' : v.mw === 'serie' ? 'Série' : 'Film'; $('tvTitle').textContent = titre;
+  $('tvExt').textContent = 'Ouvrir dans le navigateur'; mwUrl = url;
+  $('tvFrame').src = url; $('tv').hidden = false; yt.list = [];
+  if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
+  return v.mw === 'tv' ? `Voici ${titre}, monsieur.` : `Je lance « ${titre} », monsieur. Bon film.`;
+}
+let mwUrl = '';
 async function openVideo(v) {
   const sp = S().speed;
   if (sp != null && sp > 5) return "Seulement à l'arrêt, monsieur. Demandez-le-moi quand la voiture est immobilisée.";
+  if (v.mw) return openMewdew(v);
+  $('tvExt').textContent = 'Ouvrir dans YouTube'; mwUrl = '';
   let list;
   try { list = await ytSearch(v.q, v.live); }
   catch (e) {
@@ -1924,7 +1959,7 @@ function videoCmd(action) { // pause | play | toggle | next | previous
 const videoOpen = () => !$('tv').hidden;
 function closeVideo() { if ($('tv').hidden) return false; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
 $('tvClose').addEventListener('click', closeVideo);
-$('tvExt').addEventListener('click', () => { const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
+$('tvExt').addEventListener('click', () => { if (mwUrl) { window.open(mwUrl, '_blank'); return; } const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
 setInterval(() => { const sp = S().speed; if (sp != null && sp > 10 && closeVideo()) say('Vidéo coupée : la voiture roule, monsieur.'); }, 2000);
 /* ============================================================
    GUIDE TOURISTIQUE (Wikipédia, à activer dans les réglages)
@@ -3655,7 +3690,7 @@ const AI_TOOLS = [
   { name: 'itineraire_details', description: "Détails de l'itinéraire en cours et des itinéraires possibles : distance, durée, kilomètres d'autoroute, péages, grands axes (A7, N7…). Affiche la comparaison à l'écran." },
   { name: 'itineraire_options', description: "Modifie l'itinéraire en cours : éviter ou non autoroutes et péages, le plus rapide ou le plus court, ajouter ou retirer une ville de passage, choisir un des itinéraires possibles. Les options non précisées restent inchangées ; pour revenir au plus rapide sans restriction, mettre eviter_autoroute=false et eviter_peage=false.", parameters: { type: 'object', properties: { eviter_autoroute: { type: 'boolean' }, eviter_peage: { type: 'boolean' }, preference: { type: 'string', enum: ['rapide', 'court'] }, passer_par: { type: 'string' }, retirer_etape: { type: 'boolean' }, alternative: { type: 'integer', description: "Numéro de l'itinéraire possible à prendre (1 = premier)" } } } },
   { name: 'annuler_navigation', description: 'Arrête le guidage en cours.' },
-  { name: 'lancer_video', description: "Cherche et lit une vidéo YouTube dans l'écran de Jarvis (clip, bande-annonce, émission, chaîne en direct). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher sur YouTube' }, direct: { type: 'boolean', description: 'true pour une chaîne ou un événement en direct' } }, required: ['recherche'] } },
+  { name: 'lancer_video', description: "Lit une vidéo dans l'écran de Jarvis : film, série ou chaîne de télé (mewdew), ou vidéo YouTube (clip, bande-annonce, émission). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Titre du film/série, nom de la chaîne, ou recherche YouTube' }, source: { type: 'string', enum: ['film', 'serie', 'chaine', 'youtube'] }, direct: { type: 'boolean', description: 'YouTube : true pour un direct' } }, required: ['recherche', 'source'] } },
   { name: 'blind_test', description: "Lance un blind test musical (10 extraits) ; categorie facultative : années 80, rap, rock, français, international…", parameters: { type: 'object', properties: { categorie: { type: 'string' } } } },
   { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
@@ -3690,7 +3725,7 @@ const AI_IMPL = {
     return res;
   },
   annuler_navigation: async () => { clearRoute(); return { ok: true }; },
-  lancer_video: async a => ({ ok: true, resultat: await openVideo({ q: a.recherche || '', live: !!a.direct }) }),
+  lancer_video: async a => ({ ok: true, resultat: await openVideo(a.source === 'youtube' || !a.source ? { q: a.recherche || '', live: !!a.direct } : { q: a.recherche || '', mw: a.source === 'chaine' ? 'tv' : a.source }) }),
   blind_test: async a => { blindLocal('lance un blind test' + (a.categorie ? ' ' + a.categorie : '')); return { ok: true, lance: true }; },
   jouer_musique: async a => playMusic({ query: a.recherche, focus: { titre: 'track', artiste: 'artist', album: 'album', playlist: 'playlist' }[a.type] || 'any', label: a.recherche }),
   musique: async a => { musicCmd(a.action); await new Promise(r => setTimeout(r, 900)); const v = musicView(); return { ok: true, titre: v.title, artiste: v.artist, en_lecture: v.playing }; },
