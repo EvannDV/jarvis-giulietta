@@ -1857,6 +1857,57 @@ function restyleMap() { // changement de mode DNA : on recolore sans recharger l
   set('b3d', 'fill-extrusion-color', ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 6], 0, c.b0, 40, c.b1]);
   set('names', 'text-color', c.label); set('names', 'text-halo-color', c.halo);
 }
+// Actions d'écran que Jarvis peut faire sur demande (sans requête Gemini pour les plus courantes)
+function mapOverview() {
+  if (!nav.map || !nav.line || !nav.line.length) return false;
+  let w = 180, e = -180, n = -90, so = 90; nav.line.forEach(([la, lo]) => { w = Math.min(w, lo); e = Math.max(e, lo); n = Math.max(n, la); so = Math.min(so, la); });
+  if (nav.gps) { w = Math.min(w, nav.gps.lon); e = Math.max(e, nav.gps.lon); n = Math.max(n, nav.gps.lat); so = Math.min(so, nav.gps.lat); }
+  nav.holdCam = Date.now() + 25000; goPage('nav');
+  nav.map.fitBounds([[w, so], [e, n]], { padding: { top: 140, bottom: 90, left: 50, right: 50 }, pitch: 0, bearing: 0, duration: 1200 });
+  return true;
+}
+function mapFollow() { nav.holdCam = 0; nav.zoomAdj = 0; if (nav.map && nav.gps) nav.map.easeTo({ center: [nav.gps.lon, nav.gps.lat], bearing: nav.heading, pitch: map3d() ? 62 : 0, duration: 800 }); }
+function mapZoom(d) { nav.zoomAdj = Math.max(-5, Math.min(3, (nav.zoomAdj || 0) + d)); if (nav.map) nav.map.easeTo({ zoom: nav.map.getZoom() + d, duration: 500 }); }
+function uiAction(a) {
+  switch (a) {
+    case 'vue_itineraire': return mapOverview() ? "Voici l'ensemble de l'itinéraire, monsieur. Je reviens sur la voiture dans une vingtaine de secondes." : "Il n'y a pas d'itinéraire en cours, monsieur.";
+    case 'suivre_voiture': mapFollow(); return 'Je recentre sur la voiture.';
+    case 'zoom_avant': mapZoom(1); return 'Zoom avant.';
+    case 'zoom_arriere': mapZoom(-1); return 'Zoom arrière.';
+    case 'carte_3d': AI.cfg.map3d = true; store.set('ai', AI.cfg); apply3d(); return 'Carte en 3D, monsieur.';
+    case 'carte_2d': AI.cfg.map3d = false; store.set('ai', AI.cfg); apply3d(); return 'Carte à plat.';
+    case 'voix_on': setVoice(true); return 'Voix activée, monsieur.';
+    case 'voix_off': setVoice(false); return null;
+    case 'plein_ecran': try { document.documentElement.requestFullscreen(); } catch (e) {} return 'Plein écran.';
+    case 'reglages': openSettings(); return 'Voici les réglages, monsieur.';
+    case 'fermer': closeHolo(); $('gallery').hidden = true; return "C'est fermé.";
+    case 'banc': openDyno(); return "Banc armé, monsieur. Je vous guide.";
+    case 'chrono_0_100': case 'chrono_80_120': {
+      goPage('perf'); perf.mode = a === 'chrono_0_100' ? '0-100' : '80-120';
+      document.querySelectorAll('[data-mode]').forEach(x => x.setAttribute('aria-pressed', x.dataset.mode === perf.mode));
+      document.querySelector('.chrono').classList.remove('banc'); setObdUi();
+      return perf.mode === '0-100' ? 'Chrono 0 à 100 prêt : arrêtez-vous, puis pied au plancher.' : 'Chrono 80 à 120 prêt : passez 80 en pleine accélération.';
+    }
+    case 'reinit_gmetre': { const b = $('gReset'); if (b) b.click(); return 'G-mètre remis à zéro.'; }
+  }
+  return null;
+}
+const UI_RX = [
+  [/(montre|affiche|vois|voir)( moi)? (tout |l ensemble de |l |)(l )?(itineraire|trajet|parcours)( en entier| complet| entier)?|vue d ensemble/, 'vue_itineraire'],
+  [/(recentre|reviens sur la voiture|suis la voiture|centre sur moi)/, 'suivre_voiture'],
+  [/^(zoome|zoom avant|rapproche|zoome sur la carte)$/, 'zoom_avant'],
+  [/^(dezoome|zoom arriere|eloigne|dezoome la carte)$/, 'zoom_arriere'],
+  [/carte (en )?3 ?d|mets la 3 ?d|vue 3 ?d/, 'carte_3d'],
+  [/carte (en )?2 ?d|carte a plat|enleve la 3 ?d|coupe la 3 ?d/, 'carte_2d'],
+  [/^(active|remets|allume) (la )?voix$/, 'voix_on'],
+  [/^(coupe|desactive|eteins) (la )?voix$|^tais toi$|^silence$/, 'voix_off'],
+  [/plein ecran/, 'plein_ecran'],
+  [/(ouvre|affiche|montre)( moi)? (les )?reglages|^parametres$/, 'reglages'],
+  [/chrono (du )?0 (a )?100|0 100/, 'chrono_0_100'],
+  [/chrono (du )?80 (a )?120|80 120/, 'chrono_80_120'],
+  [/(remets?|remise) (a zero|a 0) (le )?g ?metre|reset (le )?g ?metre/, 'reinit_gmetre']
+];
+function uiLocal(t) { for (const [rx, a] of UI_RX) if (rx.test(t)) return a; return null; }
 function apply3d() {
   if (!nav.map) return;
   const on = map3d(); try { nav.map.setLayoutProperty('b3d', 'visibility', on ? 'visible' : 'none'); } catch (e) {}
@@ -1924,8 +1975,8 @@ function onFix(p) {
   if (h == null && prev && distM(prev, nav.gps) > 5) h = bearing(prev, nav.gps);
   if (h != null) nav.heading = h;
   // caméra derrière la voiture, dans le sens de la marche ; plus on roule vite, plus on voit loin
-  const kmh = (c.speed || 0) * 3.6, z = kmh < 30 ? 17.2 : kmh < 70 ? 16.6 : kmh < 110 ? 15.8 : 15;
-  nav.map.easeTo({ center: [nav.gps.lon, nav.gps.lat], zoom: z, bearing: nav.heading, pitch: map3d() ? 62 : 0, duration: 950, easing: t => t });
+  const kmh = (c.speed || 0) * 3.6, z = (kmh < 30 ? 17.2 : kmh < 70 ? 16.6 : kmh < 110 ? 15.8 : 15) + (nav.zoomAdj || 0);
+  if (!(nav.holdCam > Date.now())) nav.map.easeTo({ center: [nav.gps.lon, nav.gps.lat], zoom: z, bearing: nav.heading, pitch: map3d() ? 62 : 0, duration: 950, easing: t => t });
   progressRoute();
 }
 // quiet = appel par l'IA : pas de message, on renvoie le résultat
@@ -2087,12 +2138,12 @@ function progressRoute() {
   const st = nav.steps[nav.next];
   if (st) {
     const [lo, la] = st.maneuver.location, dist = distM(nav.gps, { lat: la, lon: lo });
-    if (st.maneuver.type === 'arrive' && dist < 35) { say(`Vous êtes arrivé à ${nav.dest.name}, monsieur.`); clearRoute(); return; }
+    // pas de guidage vocal : l'écran suit l'itinéraire, Jarvis répond seulement quand on lui demande
+    if (st.maneuver.type === 'arrive' && dist < 35) { clearRoute(); return; }
     if (dist < 20 && nav.next < nav.steps.length - 1) { nav.next++; return; }
-    if (dist < 250 && nav.said !== nav.next) { nav.said = nav.next; const t = stepText(st); say(`Dans ${fmtDist(dist)}, ${t[0].toLowerCase() + t.slice(1)}.`); }
   }
   if (distToLine(nav.gps, nav.line) > 60) nav.off++; else nav.off = 0;
-  if (nav.off >= 3 && Date.now() - nav.lastReroute > 15000) { say("Recalcul de l'itinéraire."); computeRoute(false).catch(() => {}); }
+  if (nav.off >= 3 && Date.now() - nav.lastReroute > 15000) computeRoute(false).catch(() => {}); // recalcul silencieux
 }
 function realNavInfo() {
   const now = Date.now(), fmtT = t => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -2391,27 +2442,61 @@ function torqueRef(r) {
 }
 const dyno = { state: 'idle', run: null, last: store.get('dynoLast', null) };
 const median = a => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : null; };
-function dynoArm() { dyno.state = 'armed'; dyno.run = null; drawDyno(); }
+function dynoArm() { dyno.state = 'armed'; dyno.run = null; dyno.coach = { said: {}, okSince: 0, tip: '' }; drawDyno(); }
+// Coaching vocal du banc : consignes courtes, jamais répétées en boucle (une fois toutes les N secondes au plus)
+function coachSay(text, key, gap) {
+  const c = dyno.coach || (dyno.coach = { said: {}, okSince: 0, tip: '' }), now = Date.now();
+  if (key && c.said[key] && now - c.said[key] < (gap || 1e12)) return;
+  if (key) c.said[key] = now;
+  if (voiceOn || Date.now() < speakUntil) speak(text);
+}
 function dynoTick(s) {
   if (dyno.state !== 'armed' && dyno.state !== 'run') return;
   if (s.speed == null || s.rpm == null) return;
-  const now = performance.now(), ratio = s.speed > 12 ? s.rpm / s.speed : null;
+  const now = performance.now(), ratio = s.speed > 12 ? s.rpm / s.speed : null, c = dyno.coach || (dyno.coach = { said: {}, okSince: 0, tip: '' });
   if (dyno.state === 'armed') {
+    // conditions avant le tirage : moteur chaud, 3e engagée, régime de départ
+    let tip = '';
+    if (s.coolant != null && s.coolant < 70) { tip = `Moteur froid (eau ${fr(s.coolant)} °C) : attendez environ 80 °C pour une mesure juste.`; coachSay(`L'eau n'est qu'à ${fr(s.coolant)} degrés, monsieur. Attendons 80, sinon la mesure sera fausse et le moteur n'appréciera pas.`, 'cold', 45000); }
+    else if (s.speed < 5) tip = 'Roulez en 3e vers 1 500 tr/min, sur du plat, puis pied au plancher.';
+    else if (s.gear != null && s.gear !== 3) { tip = `Vous êtes en ${s.gear}e : passez la 3e.`; coachSay(`Vous êtes en ${s.gear}${s.gear === 1 ? 're' : 'e'}, monsieur. Passez la troisième.`, 'gear', 12000); }
+    else if (s.rpm > 2200) { tip = 'Régime trop haut : redescendez vers 1 500 tr/min.'; coachSay('Un peu haut, monsieur. Redescendez vers 1 500 tours.', 'high', 10000); }
+    else if (s.rpm < 1100) { tip = 'Régime trop bas : remontez doucement vers 1 300 tr/min.'; coachSay('Remontez doucement vers 1 300 tours, sans à-coup.', 'low', 10000); }
+    else {
+      tip = 'Parfait : pied au plancher quand vous voulez.';
+      if (!c.okSince) c.okSince = now;
+      if (now - c.okSince > 1500) coachSay('Parfait. Stabilisez… et pied au plancher quand vous voulez.', 'ready');
+    }
+    if (tip.indexOf('Parfait') < 0) c.okSince = 0;
+    c.tip = tip;
     const full = s.load != null ? s.load > 0.8 : s.accel > 2;
-    if (ratio && s.rpm > 1000 && s.rpm < 2200 && full && s.accel > 0.8) { dyno.state = 'run'; dyno.run = { ratio, pts: [], t0: now, max: s.rpm }; }
+    if (ratio && s.rpm > 1000 && s.rpm < 2200 && full && s.accel > 0.8) {
+      dyno.state = 'run'; dyno.run = { ratio, pts: [], t0: now, max: s.rpm, boost: s.boost != null ? s.boost : null, calls: {} };
+      coachSay("C'est parti !", 'go');
+    }
     return;
   }
   const R = dyno.run, last = R.pts[R.pts.length - 1];
   if (!last || last.rpm !== s.rpm || last.v !== s.speed) R.pts.push({ t: (now - R.t0) / 1000, rpm: s.rpm, v: s.speed });
   R.max = Math.max(R.max, s.rpm);
+  if (s.boost != null) R.boost = Math.max(R.boost || 0, s.boost);
+  // annonces pendant le tirage
+  [[2000, 'Deux mille'], [3000, 'Trois mille'], [4000, 'Quatre mille']].forEach(([r, t]) => { if (s.rpm >= r && !R.calls[r]) { R.calls[r] = 1; coachSay(t); } });
+  if (s.rpm >= 4350 && !R.calls.stop) { R.calls.stop = 1; coachSay('Relâchez !'); }
   const shifted = ratio == null || Math.abs(ratio / R.ratio - 1) > 0.09;
-  if (shifted || s.rpm < R.max - 120 || s.rpm >= 4700 || now - R.t0 > 25000) dynoFinish();
+  if (shifted || s.rpm < R.max - 120 || s.rpm >= 4700 || now - R.t0 > 25000) dynoFinish(shifted && ratio != null ? 'shift' : s.rpm < R.max - 120 ? 'lift' : 'end');
 }
-function dynoFinish() {
-  const R = dyno.run; dyno.run = null;
+function dynoFinish(why) {
+  const R = dyno.run; dyno.run = null; dyno.coach = { said: {}, okSince: 0, tip: '' };
   const pts = R.pts.filter(p => p.rpm <= R.max + 1);
   const span = pts.length ? Math.max(...pts.map(p => p.rpm)) - Math.min(...pts.map(p => p.rpm)) : 0;
-  if (pts.length < 8 || span < 1200) { dyno.state = 'armed'; say("Mesure trop courte, monsieur. En 3e, gardez le pied au plancher de 1 500 jusqu'à 4 500 tours. Le banc reste armé."); return; }
+  if (pts.length < 8 || span < 1200) {
+    dyno.state = 'armed';
+    say(why === 'shift' ? "Vous avez changé de rapport pendant la mesure, monsieur. Restez en troisième jusqu'au bout. Le banc reste armé."
+      : why === 'lift' ? `Vous avez relâché à ${Math.round(R.max / 10) * 10} tours, c'est trop tôt. Gardez le pied au plancher jusqu'à 4 500. Le banc reste armé.`
+      : "Mesure trop courte, monsieur. En 3e, gardez le pied au plancher de 1 500 jusqu'à 4 500 tours. Le banc reste armé.");
+    return;
+  }
   const Rg = median(pts.filter(p => p.v > 10).map(p => p.rpm / p.v)), vs = pts.map(p => p.rpm / Rg / 3.6);
   const bins = new Map();
   pts.forEach((p, i) => { // pente vitesse/temps par régression locale (±0,6 s) : lisse le bruit OBD
@@ -2428,13 +2513,24 @@ function dynoFinish() {
   const curve = [...bins.entries()].sort((a, b) => a[0] - b[0]).map(([r, b]) => [r, b.ch / b.n, b.nm / b.n]);
   if (curve.length < 4) { dyno.state = 'armed'; say("Je n'ai pas assez de points pour tracer la courbe. Réessayez, le banc reste armé."); return; }
   const pk = curve.reduce((m, c) => c[1] > m[1] ? c : m), tk = curve.reduce((m, c) => c[2] > m[2] ? c : m);
+  const prev = dyno.last, notes = [];
+  // ce qui a pu fausser la mesure, et ce que dit la courbe
+  if (pts[0].rpm > 1800) notes.push(`Vous êtes parti de ${Math.round(pts[0].rpm / 10) * 10} tours : le bas de la courbe manque, partez plus bas la prochaine fois.`);
+  if (R.max < 4000) notes.push(`Vous avez relâché à ${Math.round(R.max / 10) * 10} tours : la courbe s'arrête là.`);
+  if (R.boost != null && R.boost < 0.9) notes.push(`Le turbo n'est monté qu'à ${fr(R.boost, 2)} bar, c'est bas pour un tirage à fond.`);
+  const at4 = curve.reduce((m, c) => Math.abs(c[0] - 4000) < Math.abs(m[0] - 4000) ? c : m);
+  if (R.max >= 4000 && pk[0] < 3500 && at4[1] < pk[1] * 0.85) notes.push(`La puissance retombe nettement après ${pk[0].toLocaleString('fr-FR')} tours : un filtre à air encrassé ou un débitmètre fatigué donnent souvent ce profil.`);
+  if (tk[0] > 2500) notes.push(`Le couple arrive tard, vers ${tk[0].toLocaleString('fr-FR')} tours : le turbo met du temps à souffler.`);
+  if (prev && prev.ch) { const d = Math.round(pk[1]) - prev.ch, dd = new Date(prev.d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+    notes.push(Math.abs(d) <= 2 ? `C'est stable par rapport à la mesure du ${dd}.` : d > 0 ? `${d} chevaux de mieux que le ${dd}.` : `${-d} chevaux de moins que le ${dd} : à surveiller si ça se répète.`); }
   dyno.last = { d: Date.now(), ch: Math.round(pk[1]), chRpm: pk[0], nm: Math.round(tk[2]), nmRpm: tk[0], curve: curve.map(c => [c[0], +c[1].toFixed(1), +c[2].toFixed(1)]) };
   store.set('dynoLast', dyno.last); dyno.state = 'done'; drawDyno();
   const pct = dyno.last.ch / 140, base = `Banc terminé : ${dyno.last.ch} chevaux à ${dyno.last.chRpm.toLocaleString('fr-FR')} tours, et ${dyno.last.nm} newtons-mètres à ${dyno.last.nmRpm.toLocaleString('fr-FR')} tours. `;
   say(base + (pct > 1.1 ? "C'est au-dessus des 140 chevaux d'origine : une pente ou un vent arrière, ou bien un moteur reprogrammé ?"
     : pct >= 0.9 ? "C'est conforme aux 140 chevaux d'origine. Le moteur est en forme, monsieur."
     : pct >= 0.8 ? "Un peu en dessous des 140 chevaux. Refaites une mesure sur du plat ; si ça se confirme, pensez au filtre à air, au débitmètre ou à la vanne EGR."
-    : "Nettement en dessous des 140 chevaux. Refaites une mesure sur du plat, et si ça se confirme, faites vérifier le turbo, le débitmètre, la vanne EGR et le FAP."));
+    : "Nettement en dessous des 140 chevaux. Refaites une mesure sur du plat, et si ça se confirme, faites vérifier le turbo, le débitmètre, la vanne EGR et le FAP.") + (notes.length ? ' ' + notes.join(' ') : ''));
+  dyno.notes = notes;
 }
 function drawDyno() {
   const c = $('dyCanvas'); if (!c || page !== 'perf' || perf.mode !== 'banc') return;
@@ -2457,7 +2553,7 @@ function drawDyno() {
 function renderDyno() {
   const s = S(), d = dyno.last;
   $('dyState').textContent = dyno.state === 'run' ? `Mesure en cours… ${Math.round(s.rpm || 0).toLocaleString('fr-FR')} tr/min, gardez le pied au plancher.`
-    : dyno.state === 'armed' ? "Banc armé. En 3e vers 1 500 tr/min, puis pied au plancher jusqu'à 4 500."
+    : dyno.state === 'armed' ? ((dyno.coach && dyno.coach.tip) || "Banc armé. En 3e vers 1 500 tr/min, puis pied au plancher jusqu'à 4 500.")
     : d ? `Dernière mesure du ${new Date(d.d).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}.` : 'Touchez « Armer le banc », puis faites un tirage en 3e.';
   $('dyArm').textContent = dyno.state === 'armed' || dyno.state === 'run' ? 'Annuler' : 'Armer le banc';
   $('dyCh').innerHTML = d ? `${d.ch}<small>ch</small>` : '--';
@@ -2893,6 +2989,7 @@ function engineHolo() {
 const LIVE_RX = /^(jarvis )?(donne moi |dis moi |montre moi |affiche |lis moi |quelles sont |c est quoi )?(les |le |la )?(fil (info|d actu|d actualite)|infos? en direct|actus? en direct|actualites? en direct|dernieres (infos|actus|actualites|nouvelles|depeches)|flash info|quoi de neuf)( en direct)?$/;
 function answer(q) {
   const s = S(), t = norm(q), n = navInfo();
+  { const a = uiLocal(t.replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').replace(/^jarvis /, '').trim()); if (a) return uiAction(a); }
   if (LIVE_RX.test(t.replace(/[!?.,]/g, '').trim())) { showLiveNews(true).catch(() => say("Le fil d'info ne répond pas. Vérifiez la connexion Internet.")); return null; }
   if (/^(ferme|fermer|cache|retire|enleve)( la| le| les| tout| ca)?( fenetre| galerie| photos?)?[ .!]*$/.test(t)) { closeHolo(); $('gallery').hidden = true; return "C'est fermé."; }
   if (FUEL_RX.test(t)) {
@@ -3044,6 +3141,7 @@ Quand une réponse mérite des détails (liste, explication longue, comparaison)
 Les données du véhicule viennent de l'OBD. Une valeur nulle signifie qu'elle n'est pas disponible (adaptateur déconnecté ou donnée non transmise par la voiture) : dis-le simplement et n'invente jamais de valeur. Si la source est « simulation », précise que ce sont des données de démonstration.
 N'invente ni actualités ni météo : utilise les outils. Si un outil échoue, explique brièvement pourquoi.
 Photos : pour montrer des photos, appelle chercher_images (actualite=true pour un événement récent ou en cours, false sinon, avec des mots_cles_anglais). Ensuite « zoome », « la 3 », « suivante », « affiche-les toutes », « ferme » passent par l'outil galerie ; « montre-en d'autres » ou « plus de photos » relance chercher_images avec un nombre plus grand. Pour dire ce qu'on voit sur une photo, appelle decrire_image.
+Écran : tu peux tout faire à l'écran quand on te le demande (pages, carte, zoom, vue d'ensemble, 3D, voix, réglages, fenêtres, banc, chrono) avec les outils interface, afficher_page, mode_dna et luminosite. Tu ne donnes pas d'indications de guidage spontanées : le conducteur regarde la carte, tu réponds seulement à ses questions (heure d'arrivée, distance restante, prochaine direction, péages…).
 Navigation : pour savoir par où passe l'itinéraire (autoroute, péages, routes), appelle itineraire_details ; pour le modifier (éviter autoroutes ou péages, plus rapide, plus court, passer par une ville, prendre un autre itinéraire), appelle itineraire_options et annonce le temps gagné ou perdu. Les durées ne tiennent pas compte du trafic en temps réel : dis-le si on te parle de bouchons.
 Mécanique : etat_voiture contient analyse_appli (verdicts calculés par l'appli) et valeurs_normales_2_0_jtdm : appuie-toi dessus, pas sur des valeurs génériques, et cite les chiffres utiles (valeur mesurée, pic, régime, plage normale) ; un moteur froid n'est pas « en pleine forme ». Pour l'évolution, les pics de turbo, le démarrage ou la montée en température, appelle historique_moteur. Pour les codes défaut, appelle diagnostic et explique chaque code ; ne conseille jamais de les effacer sans réparation. Pour « explique-moi » après une alerte, appuie-toi sur derniere_alerte.
 Lieux : chercher_lieu seulement quand le conducteur demande un lieu (station, McDo, parking…). N'appelle aller_au_lieu que s'il demande explicitement d'y aller ou de l'ajouter comme étape ; sinon, propose-le simplement.
@@ -3176,6 +3274,7 @@ const AI_TOOLS = [
   { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
   { name: 'mode_dna', description: 'Change le mode d\'affichage DNA : D = Dynamic (sport, rouge), N = Natural (normal), A = All-weather (pluie).', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['D', 'N', 'A'] } }, required: ['mode'] } },
+  { name: 'interface', description: "Agit sur l'écran à la demande : vue d'ensemble de l'itinéraire, recentrer sur la voiture, zoom avant/arrière de la carte, carte 3D ou 2D, voix de Jarvis on/off, plein écran, ouvrir les réglages, fermer les fenêtres, armer le banc de puissance, préparer le chrono 0-100 ou 80-120, remettre le G-mètre à zéro.", parameters: { type: 'object', properties: { action: { type: 'string', enum: ['vue_itineraire', 'suivre_voiture', 'zoom_avant', 'zoom_arriere', 'carte_3d', 'carte_2d', 'voix_on', 'voix_off', 'plein_ecran', 'reglages', 'fermer', 'banc', 'chrono_0_100', 'chrono_80_120', 'reinit_gmetre'] } }, required: ['action'] } },
   { name: 'afficher_page', description: 'Affiche une page de l\'interface.', parameters: { type: 'object', properties: { page: { type: 'string', enum: ['conduite', 'nav', 'moteur', 'perf', 'garage'] } }, required: ['page'] } },
   { name: 'afficher_fenetre', description: 'Affiche une fenêtre holographique avec un titre et un texte détaillé (paragraphes séparés par des retours à la ligne).', parameters: { type: 'object', properties: { titre: { type: 'string' }, texte: { type: 'string' } }, required: ['titre', 'texte'] } },
   { name: 'luminosite', description: "Règle la luminosité de l'écran.", parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['auto', 'nuit', 'jour'] } }, required: ['mode'] } },
@@ -3209,6 +3308,7 @@ const AI_IMPL = {
   musique: async a => { musicCmd(a.action); await new Promise(r => setTimeout(r, 900)); const v = musicView(); return { ok: true, titre: v.title, artiste: v.artist, en_lecture: v.playing }; },
   mode_dna: async a => { setDna(a.mode, true); modeTransition(a.mode); return { ok: true, mode: a.mode }; },
   afficher_page: async a => { goPage(PAGE_IDS[a.page] || 'drive'); return { ok: true }; },
+  interface: async a => { const r = uiAction(a.action); return { ok: r !== null || a.action === 'voix_off', fait: r || a.action }; },
   afficher_fenetre: async a => { holo(a.titre || 'Jarvis', String(a.texte || '').split(/\n+/).map(p => `<p>${esc(p)}</p>`).join(''), { kicker: 'Jarvis', ms: 30000 }); return { ok: true }; },
   luminosite: async a => { nightMode = { auto: 'auto', nuit: 'night', jour: 'day' }[a.mode] || 'auto'; store.set('night', nightMode); applyNight(); return { ok: true }; },
   entretien: async () => ({ compteur_km: odoNow(), valeurs_exemple: !!garage.example, elements: garage.items.map(it => { const x = itemStatus(it); return { element: it.name, echeance: x.due, etat: x.state }; }) }),
@@ -4357,7 +4457,7 @@ const UPD_INSTALL_RX = /(installe|lance|fais|telecharge).*(mise a jour|derniere 
 const UPD_CHECK_RX = /(y a|il y a|est ce qu).*(mise a jour|nouvelle version)|verifie.*(mise a jour|version)|quelle version/;
 function isQuickCommand(q) {
   const t = norm(q).replace(/[!?.,]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^jarvis /, '').replace(/ (stp|s il te plait|s il vous plait)$/, '');
-  return !!parsePlay(q) || /^(etat moteur|diagnostic|entretien|actualites|mode demo|mode simulation)$/.test(t) || LIVE_RX.test(t)
+  return !!parsePlay(q) || !!uiLocal(t.replace(/'/g, ' ')) || /^(etat moteur|diagnostic|entretien|actualites|mode demo|mode simulation)$/.test(t) || LIVE_RX.test(t)
     || /^(ferme|fermer|cache|retire|enleve)( la| le| les| tout| ca)?( fenetre| galerie| photos?)?$/.test(t)
     || FUEL_RX.test(t) || UPD_INSTALL_RX.test(t) || UPD_CHECK_RX.test(t)
     || /^(passe |mets |active |bascule )?(en |le )?mode (sport|dynamic|d|pluie|all ?weather|a|normal|natural|n|nuit|jour)$/.test(t)
