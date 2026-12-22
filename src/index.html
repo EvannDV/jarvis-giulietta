@@ -5027,7 +5027,7 @@ async function checkUpdate(announce) {
     const j = await fetch('https://api.github.com/repos/EvannDV/jarvis-giulietta/releases/tags/apk', { headers: { Accept: 'application/vnd.github+json' } }).then(r => r.json());
     const m = String(j.body || '').match(/build\s+(\d+)/i);
     const asset = (j.assets || []).find(a => /\.apk$/i.test(a.name));
-    UPD.remote = m ? +m[1] : null; UPD.url = asset ? asset.browser_download_url : null; UPD.checked = Date.now();
+    UPD.remote = m ? +m[1] : null; UPD.url = asset ? asset.browser_download_url : null; UPD.api = asset ? asset.url : null; UPD.checked = Date.now();
     UPD.date = asset ? new Date(asset.updated_at).toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
   } catch (e) { UPD.error = e.message || 'réseau'; return UPD; }
   const avail = updateAvailable();
@@ -5044,10 +5044,10 @@ async function installUpdate() {
   UPD.busy = true;
   holo('Mise à jour', `<p>Téléchargement de la version ${UPD.remote || 'la plus récente'}…</p><div class="pbar"><i id="updBar" style="width:0%"></i></div><p class="note">Android va ensuite demander de confirmer l'installation. Vos réglages sont conservés.</p>`, { kicker: 'Jarvis', ms: 0 });
   const sub = await UPDATER.addListener('progress', p => { const b = document.getElementById('updBar'); if (b) b.style.width = p.pct + '%'; });
-  try { await UPDATER.install({ url: UPD.url }); return 'Téléchargement terminé. Confirmez l\'installation dans la fenêtre d\'Android, monsieur.'; }
+  try { await UPDATER.install({ url: UPD.url, urls: [UPD.api, UPD.url].filter(Boolean) }); return 'Téléchargement terminé. Confirmez l\'installation dans la fenêtre d\'Android, monsieur.'; }
   catch (e) {
-    closeHolo();
-    return e.code === 'permission' || /autoris/i.test(e.message || '') ? "Android doit d'abord autoriser Jarvis à installer des applis : activez l'option dans la page qui vient de s'ouvrir, puis redites « installe la mise à jour »." : 'Mise à jour impossible : ' + (e.message || e);
+    holo('Mise à jour', `<p>Le téléchargement depuis Jarvis a échoué.</p><p>Ouvrez ce lien dans le navigateur de la tablette :</p><p><a class="btn primary" href="https://github.com/EvannDV/jarvis-giulietta/releases/download/apk/Jarvis.apk?v=${UPD.remote || ''}" target="_blank">Télécharger Jarvis ${UPD.remote || ''}</a></p>`, { kicker: 'Jarvis', ms: 60000 });
+    return e.code === 'permission' || /autoris/i.test(e.message || '') ? "Android doit d'abord autoriser Jarvis à installer des applis : activez l'option dans la page qui vient de s'ouvrir, puis redites « installe la mise à jour »." : 'Mise à jour impossible : ' + (e.message || e) + '. En secours, le lien direct est à l\'écran.';
   } finally { UPD.busy = false; try { sub.remove(); } catch (e) {} }
 }
 if (UPDATER) { setTimeout(() => checkUpdate(true), 20000); setInterval(() => checkUpdate(true), 6 * 3600 * 1000); }
