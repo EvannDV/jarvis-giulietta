@@ -801,7 +801,7 @@ button{cursor:pointer}
         <div id="realWrap" hidden><div id="realMap"></div>
           <svg class="car-ico" viewBox="0 0 34 34" aria-hidden="true"><path d="M17 3l11 26-11-6-11 6z" fill="currentColor"/></svg>
           <span class="map-msg" id="mapMsg">Recherche du signal GPS…</span>
-          <span class="attrib">© OpenFreeMap · OpenMapTiles · contributeurs OpenStreetMap · OSRM</span>
+          <span class="attrib">© OpenFreeMap · OpenMapTiles · contributeurs OpenStreetMap · OSRM · Valhalla</span>
         </div>
         <div class="turn">
           <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path id="turnIco" d="M14 36V18h14M22 11l7 7-7 7"/></svg>
@@ -1780,6 +1780,7 @@ const MODS = { 'uturn': 'faites demi-tour', 'sharp right': 'tournez franchement 
 function stepText(st) {
   const m = st.maneuver, on = st.name ? ` sur ${st.name}` : '';
   if (m.type === 'arrive') return 'Arrivée à destination';
+  if (st.text && m.type !== 'etape') return st.text;
   if (m.type === 'etape') return `Étape : ${nav.opts.via ? nav.opts.via.name : 'point de passage'}`;
   if (m.type === 'roundabout' || m.type === 'rotary') { const e = m.exit || 1; return `Au rond-point, prenez la ${e}${e === 1 ? 're' : 'e'} sortie${on}`; }
   if (m.type === 'off ramp') return `Prenez la sortie${on}`;
@@ -1933,10 +1934,9 @@ async function routeTo(query, quiet, opts) {
   if (!HOSTED) return fail('La vraie navigation fonctionne depuis la version installée sur la tablette. Ici, la carte reste en démo.');
   if (!nav.gps) return fail("J'attends le signal GPS, monsieur.");
   try {
-    const g = nav.gps, vb = `${g.lon - 0.7},${g.lat + 0.5},${g.lon + 0.7},${g.lat - 0.5}`;
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=fr&viewbox=${vb}&q=${encodeURIComponent(query)}`).then(r => r.json());
-    if (!r.length) return fail(`Je ne trouve pas « ${query} ».`);
-    nav.dest = { lat: +r[0].lat, lon: +r[0].lon, name: r[0].name || r[0].display_name.split(',')[0], adresse: r[0].display_name };
+    const r = await geocodeBest(query);
+    if (!r) return fail(`Je ne trouve pas « ${query} ».`);
+    nav.dest = { lat: +r.lat, lon: +r.lon, name: placeName(r), adresse: r.display_name };
     nav.opts = { exclude: [], prefer: 'rapide', via: null, alt: null };
     if (opts) await applyRouteOpts(opts);
     const res = await computeRoute(!quiet);
@@ -1966,11 +1966,25 @@ function describeOpts() {
   if (o.via) x.push('en passant par ' + o.via.name);
   return x.join(', ');
 }
-async function geocodePlace(q) {
+// Recherche d'adresse : une ville → la plus importante (pas un lieu-dit homonyme à côté) ; une adresse précise → la plus proche
+async function geocodeBest(q) {
   const g = nav.gps, vb = g ? `&viewbox=${g.lon - 0.7},${g.lat + 0.5},${g.lon + 0.7},${g.lat - 0.5}` : '';
-  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=fr${vb}&q=${encodeURIComponent(q)}`).then(r => r.json());
-  if (!r.length) throw new Error(`lieu « ${q} » introuvable`);
-  return { lat: +r[0].lat, lon: +r[0].lon, name: r[0].name || r[0].display_name.split(',')[0] };
+  const base = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=fr&countrycodes=fr,be,ch,lu,mc,it,es,de&q=${encodeURIComponent(q)}`;
+  const [a, b] = await Promise.all([fetch(base + vb).then(r => r.json()).catch(() => []), fetch(base).then(r => r.json()).catch(() => [])]);
+  const seen = new Set(), all = [...a, ...b].filter(x => { if (seen.has(x.place_id)) return false; seen.add(x.place_id); return true; });
+  if (!all.length) return null;
+  const precise = /\d|\b(rue|avenue|av|bd|boulevard|chemin|place|allee|impasse|route|quai|cours|parking|gare|centre commercial)\b/i.test(norm(q));
+  const town = x => /^(city|town|village|municipality)$/.test(x.addresstype || x.type || '');
+  const score = x => { const km = g ? distM(g, { lat: +x.lat, lon: +x.lon }) / 1000 : 0, imp = +x.importance || 0;
+    return precise ? imp - km / 40 : imp * 3 + (town(x) ? 0.6 : 0) - km / 800; };
+  return all.sort((x, y) => score(y) - score(x))[0];
+}
+// « 12 » tout seul n'est pas un nom : on prend « 12 Rue de la République »
+const placeName = r => r.name && !/^\d+\s?\w?$/.test(r.name) ? r.name : r.display_name.split(',').slice(0, 2).map(x => x.trim()).join(' ');
+async function geocodePlace(q) {
+  const r = await geocodeBest(q);
+  if (!r) throw new Error(`lieu « ${q} » introuvable`);
+  return { lat: +r.lat, lon: +r.lon, name: placeName(r) };
 }
 async function applyRouteOpts(a) {
   const o = nav.opts, ex = new Set(o.exclude);
@@ -1988,6 +2002,45 @@ async function osrm(points, exclude) {
   if (exclude.length) u += '&exclude=' + exclude.join(',');
   return fetch(u).then(r => r.json());
 }
+/* Valhalla (serveur gratuit de FOSSGIS, sans clé) : sait éviter péages et autoroutes, et calculer le plus court.
+   Le serveur OSRM gratuit, lui, refuse toutes les exclusions. On convertit la réponse au format OSRM utilisé partout ailleurs. */
+function decodePoly6(str) {
+  const out = []; let i = 0, lat = 0, lon = 0;
+  while (i < str.length) {
+    for (const k of [0, 1]) {
+      let b, sh = 0, r = 0;
+      do { b = str.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20);
+      const d = r & 1 ? ~(r >> 1) : r >> 1;
+      if (k === 0) lat += d; else lon += d;
+    }
+    out.push([lon / 1e6, lat / 1e6]);
+  }
+  return out;
+}
+const VAL_TYPE = { 1: ['depart', 'straight'], 2: ['depart', 'right'], 3: ['depart', 'left'], 4: ['arrive', ''], 5: ['arrive', 'right'], 6: ['arrive', 'left'], 7: ['continue', 'straight'], 8: ['continue', 'straight'],
+  9: ['turn', 'slight right'], 10: ['turn', 'right'], 11: ['turn', 'sharp right'], 12: ['turn', 'uturn'], 13: ['turn', 'uturn'], 14: ['turn', 'sharp left'], 15: ['turn', 'left'], 16: ['turn', 'slight left'],
+  17: ['on ramp', 'straight'], 18: ['on ramp', 'right'], 19: ['on ramp', 'left'], 20: ['off ramp', 'right'], 21: ['off ramp', 'left'], 22: ['fork', 'straight'], 23: ['fork', 'right'], 24: ['fork', 'left'],
+  25: ['merge', 'straight'], 26: ['roundabout', 'right'], 27: ['continue', 'straight'], 28: ['continue', 'straight'], 29: ['continue', 'straight'] };
+function valhallaTrip(t) {
+  const legs = t.legs.map(l => {
+    const pts = decodePoly6(l.shape);
+    return { pts, steps: l.maneuvers.map(m => {
+      const [type, modifier] = VAL_TYPE[m.type] || ['continue', 'straight'], names = m.street_names || [];
+      return { maneuver: { type, modifier, location: pts[Math.min(m.begin_shape_index, pts.length - 1)], exit: m.roundabout_exit_count },
+        name: names.filter(n => !/^[ANDME]\s?\d/.test(n))[0] || names[0] || '', ref: names.filter(n => /^[ANDME]\s?\d/.test(n)).join(';'),
+        distance: (m.length || 0) * 1000, duration: m.time || 0, text: (m.verbal_pre_transition_instruction || m.instruction || '').replace(/\.$/, ''),
+        intersections: [{ classes: [m.toll ? 'toll' : '', m.highway ? 'motorway' : ''].filter(Boolean) }] };
+    }) };
+  });
+  return { distance: t.summary.length * 1000, duration: t.summary.time, geometry: { type: 'LineString', coordinates: [].concat(...legs.map(l => l.pts)) }, legs: legs.map(l => ({ steps: l.steps })), src: 'valhalla' };
+}
+async function valhalla(points, exclude, shortest) {
+  const opt = {}; if (exclude.includes('toll')) opt.use_tolls = 0; if (exclude.includes('motorway')) opt.use_highways = 0; if (shortest) opt.shortest = true;
+  const q = { locations: points.map(p => ({ lat: p.lat, lon: p.lon })), costing: 'auto', costing_options: { auto: opt }, language: 'fr-FR', units: 'kilometers', alternates: points.length === 2 ? 2 : 0 };
+  const j = await fetch('https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify(q))).then(r => r.json());
+  if (!j.trip || j.trip.status !== 0) return { code: 'NoRoute', routes: [] };
+  return { code: 'Ok', routes: [j.trip, ...(j.alternates || []).map(a => a.trip)].map(valhallaTrip) };
+}
 function flattenSteps(rt) { // plusieurs étapes : l'arrivée intermédiaire devient « étape »
   const out = [];
   rt.legs.forEach((l, li) => l.steps.forEach((st, si) => {
@@ -2001,10 +2054,16 @@ function flattenSteps(rt) { // plusieurs étapes : l'arrivée intermédiaire dev
 async function computeRoute(announce) {
   const g = nav.gps, d = nav.dest, o = nav.opts; nav.lastReroute = Date.now();
   const pts = [g, ...(o.via ? [o.via] : []), d];
-  // le serveur gratuit n'accepte peut-être pas toutes les combinaisons d'exclusion : on dégrade proprement
-  let j = await osrm(pts, o.exclude), lost = null;
-  if (j.code !== 'Ok' && o.exclude.length > 1) { j = await osrm(pts, ['motorway']); lost = 'les péages ne peuvent pas être exclus en plus des autoroutes, seules les autoroutes sont évitées'; }
-  if (j.code !== 'Ok' && o.exclude.length) { j = await osrm(pts, []); lost = "le serveur d'itinéraires gratuit ne permet pas cette exclusion : itinéraire normal"; }
+  // sans péage / sans autoroute / le plus court : Valhalla ; sinon OSRM, avec Valhalla en secours
+  let j = null, lost = null;
+  const special = o.exclude.length || o.prefer === 'court';
+  if (special) { try { j = await valhalla(pts, o.exclude, o.prefer === 'court'); } catch (e) { j = null; } }
+  if (!j || j.code !== 'Ok') {
+    try { j = await osrm(pts, []); } catch (e) { j = null; }
+    if (special && j && j.code === 'Ok') lost = "le service qui évite péages et autoroutes ne répond pas : itinéraire normal, qui peut en contenir";
+  }
+  if (!j || j.code !== 'Ok') { try { j = await valhalla(pts, [], false); } catch (e) { j = null; } }
+  if (!j) { if (announce) say("Le service d'itinéraires ne répond pas, monsieur. Vérifiez la connexion."); return { ok: false, raison: "service d'itinéraires injoignable" }; }
   if (j.code !== 'Ok' || !j.routes.length) { if (announce) say('Aucun itinéraire trouvé.'); return { ok: false, raison: 'aucun itinéraire trouvé' }; }
   const routes = j.routes;
   let idx = 0;
@@ -2017,7 +2076,7 @@ async function computeRoute(announce) {
   nav.line = rt.geometry.coordinates.map(([lo, la]) => [la, lo]);
   nav.altRoutes = routes; drawRoute();
   const n = realNavInfo();
-  if (announce) say(`Itinéraire vers ${d.name} : ${fmtDist(rt.distance)}, environ ${fmtDur(rt.duration)}. Arrivée prévue à ${n.eta}.`);
+  if (announce) say(`Itinéraire vers ${d.name}${o.exclude.length || o.prefer === 'court' ? ', ' + describeOpts() : ''} : ${fmtDist(rt.distance)}, environ ${fmtDur(rt.duration)}. Arrivée prévue à ${n.eta}.${lost ? ' Attention : ' + lost + '.' : ''}`);
   const res = { ok: true, destination: d.name, adresse: d.adresse, arrivee: n.eta, premiere_consigne: n.street, itineraire: pubSummary(nav.alts[idx]), options: describeOpts(), nombre_itineraires_possibles: routes.length, trafic: 'non pris en compte (pas de données en temps réel)' };
   if (lost) res.attention = lost;
   return res;
@@ -2030,7 +2089,7 @@ function progressRoute() {
     const [lo, la] = st.maneuver.location, dist = distM(nav.gps, { lat: la, lon: lo });
     if (st.maneuver.type === 'arrive' && dist < 35) { say(`Vous êtes arrivé à ${nav.dest.name}, monsieur.`); clearRoute(); return; }
     if (dist < 20 && nav.next < nav.steps.length - 1) { nav.next++; return; }
-    if (dist < 250 && nav.said !== nav.next) { nav.said = nav.next; say(`Dans ${fmtDist(dist)}, ${stepText(st).toLowerCase()}.`); }
+    if (dist < 250 && nav.said !== nav.next) { nav.said = nav.next; const t = stepText(st); say(`Dans ${fmtDist(dist)}, ${t[0].toLowerCase() + t.slice(1)}.`); }
   }
   if (distToLine(nav.gps, nav.line) > 60) nav.off++; else nav.off = 0;
   if (nav.off >= 3 && Date.now() - nav.lastReroute > 15000) { say("Recalcul de l'itinéraire."); computeRoute(false).catch(() => {}); }
@@ -2736,17 +2795,28 @@ async function pickNativeVoice() {
   } catch (e) {}
 }
 if (NATIVE) setTimeout(pickNativeVoice, 1500);
+// La musique baisse pendant que Jarvis parle, et remonte 0,6 s après sa dernière phrase
+let duckN = 0, unduckT = null;
+function duckMusic(on) {
+  const jv = NATIVE && window.Capacitor.Plugins.JarvisVoice;
+  if (!jv || !jv.duck) return Promise.resolve();
+  if (on) { clearTimeout(unduckT); duckN++; return Promise.race([jv.duck().catch(() => {}), wait(600)]); }
+  duckN = Math.max(0, duckN - 1);
+  if (!duckN) { clearTimeout(unduckT); unduckT = setTimeout(() => { if (!duckN) jv.unduck().catch(() => {}); }, 600); }
+  return Promise.resolve();
+}
 function speakAsync(text) {
   text = speechText(text);
   return new Promise(done => {
-    let ended = false; const finish = () => { if (ended) return; ended = true; speech.speaking = false; speech.lastEnd = Date.now(); done(); };
+    let ended = false, ducked = false;
+    const finish = () => { if (ended) return; ended = true; speech.speaking = false; speech.lastEnd = Date.now(); if (ducked) duckMusic(false); done(); };
     try {
       speech.speaking = true;
       const tts = NATIVE && window.Capacitor.Plugins.TextToSpeech;
       if (tts) { const o = { text, lang: 'fr-FR', rate: 1.0, pitch: 1.0, queueStrategy: 1 }; if (nativeVoice != null) o.voice = nativeVoice;
         // avant de parler : on arrête l'écoute et on rétablit le son coupé pendant l'écoute, puis on laisse 150 ms au micro pour rendre la main
         const jv = window.Capacitor.Plugins.JarvisVoice, ready = (jv && jv.unmute ? Promise.race([jv.unmute().catch(() => {}), wait(800)]) : Promise.resolve()).then(() => wait(150));
-        ready.then(() => tts.speak(o)).then(finish, () => tts.speak({ text, lang: 'fr-FR', rate: 1.0, pitch: 1.0, queueStrategy: 1 }).then(finish, finish)); setTimeout(finish, 45000); return; }
+        ready.then(() => { ducked = true; return duckMusic(true); }).then(() => wait(250)).then(() => tts.speak(o)).then(finish, () => tts.speak({ text, lang: 'fr-FR', rate: 1.0, pitch: 1.0, queueStrategy: 1 }).then(finish, finish)); setTimeout(finish, 45000); return; }
       if (!window.speechSynthesis) { finish(); return; }
       // navigateur : phrase par phrase (Chrome coupe les textes longs au bout de ~15 s), voix française de meilleure qualité
       const parts = String(text).replace(/[*_#`]/g, '').match(/[^.!?…]+[.!?…]*\s*/g) || [String(text)];
@@ -2812,7 +2882,33 @@ function answer(q) {
     return null;
   }
   const go = q.match(/^(?:jarvis[, ]*)?(?:va|vas|aller|allons|emm[eè]ne[- ]moi|itin[ée]raire|guide[- ]moi|direction|navigue|navigation)\s+(?:(?:à|a|au|aux|vers|jusqu'à|jusqu'a|pour)\s+)?(.{2,})$/i);
-  if (go) { say(`Je cherche ${go[1]}…`); routeTo(go[1]); return null; }
+  if (go) {
+    // « va à Marseille sans péage », « … sans autoroute », « … par le plus court »
+    let dest = go[1]; const op = {};
+    if (/\b(sans|evite[rz]?|pas de|eviter les?)\s+(les?\s+)?peages?/.test(norm(dest))) op.eviter_peage = true;
+    if (/\b(sans|evite[rz]?|pas d|eviter les?)\s*(les?\s+)?autoroutes?/.test(norm(dest))) op.eviter_autoroute = true;
+    if (/plus court/.test(norm(dest))) op.preference = 'court';
+    dest = dest.replace(/[,\s]*(en\s+)?(sans|[ée]vite[rz]?|pas de|pas d'|par)\b.*$/i, '').trim() || dest;
+    say(`Je cherche ${dest}…`); routeTo(dest, false, Object.keys(op).length ? op : null); return null;
+  }
+  if (nav.route && /(peage|autoroute|plus court|plus rapide)/.test(t) && /(evite|sans|pas de|plus court|plus rapide|remets?|accepte|avec)/.test(t)) {
+    const op = {};
+    if (/peage/.test(t)) op.eviter_peage = !/(avec|accepte|remets?)/.test(t);
+    if (/autoroute/.test(t)) op.eviter_autoroute = !/(avec|accepte|remets?)/.test(t);
+    if (/plus court/.test(t)) op.preference = 'court';
+    if (/plus rapide/.test(t)) { op.preference = 'rapide'; if (!/peage|autoroute/.test(t)) { op.eviter_peage = false; op.eviter_autoroute = false; } }
+    const before = nav.route;
+    applyRouteOpts(op).then(() => computeRoute(false)).then(r => {
+      if (!r || !r.ok) { say("Je n'ai pas trouvé d'autre itinéraire, monsieur."); return; }
+      const dt = Math.round((nav.route.duration - before.duration) / 60);
+      say(`Très bien, monsieur : ${describeOpts()}. ${r.itineraire.distance}, arrivée à ${r.arrivee}${dt > 1 ? ', ' + dt + ' minutes de plus' : dt < -1 ? ', ' + (-dt) + ' minutes de gagnées' : ''}.${r.attention ? ' Attention : ' + r.attention + '.' : ''}`);
+    }).catch(() => say("Le service d'itinéraires ne répond pas, monsieur."));
+    return null;
+  }
+  if (nav.route && /(heure d arrivee|on arrive quand|quand est ce qu on arrive|a quelle heure|combien de (km|kilometres)|il reste combien|distance restante|temps restant)/.test(t)) {
+    const n = navInfo(), secs = n.remain != null ? n.remain / Math.max(1, nav.route.distance / Math.max(1, nav.route.duration)) : null;
+    return `Arrivée prévue à ${n.eta}, monsieur : encore ${fmtDist(n.remain)}${secs ? ', environ ' + fmtDur(secs) : ''}.`;
+  }
   if (/annule|arrete la nav|stop nav|fin de la nav/.test(t) && /itin|nav|guidage/.test(t)) { clearRoute(); return 'Navigation annulée.'; }
   if (/mode demo|simulation/.test(t)) {
     if (source instanceof ObdSource && source.connected) return "L'OBD est connecté, je reste sur les vraies données.";

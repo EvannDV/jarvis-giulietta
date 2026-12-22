@@ -3,7 +3,10 @@ package fr.evanndv.jarvis;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -65,6 +68,49 @@ public class JarvisVoicePlugin extends Plugin {
     private void unmuteLater() {
         final int s = session;
         main.postDelayed(() -> { if (s == session) unmuteNow(); }, 700);
+    }
+
+    // Pendant que Jarvis parle : on demande à Android de baisser la musique (Spotify…), puis on rend le son
+    private AudioFocusRequest focusReq;
+    private boolean ducked = false;
+    private final AudioManager.OnAudioFocusChangeListener focusListener = change -> { };
+
+    @PluginMethod
+    public void duck(PluginCall call) {
+        main.post(() -> {
+            AudioManager am = audio();
+            if (am != null && !ducked) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        AudioAttributes aa = new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+                        focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                .setAudioAttributes(aa).setOnAudioFocusChangeListener(focusListener).build();
+                        am.requestAudioFocus(focusReq);
+                    } else {
+                        am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+                    }
+                    ducked = true;
+                } catch (Exception ignored) { }
+            }
+            call.resolve();
+        });
+    }
+
+    private void unduckNow() {
+        AudioManager am = audio();
+        if (am == null || !ducked) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && focusReq != null) am.abandonAudioFocusRequest(focusReq);
+            else am.abandonAudioFocus(focusListener);
+        } catch (Exception ignored) { }
+        ducked = false;
+    }
+
+    @PluginMethod
+    public void unduck(PluginCall call) {
+        main.post(() -> { unduckNow(); call.resolve(); });
     }
 
     /** Rétablit le son tout de suite (Jarvis va parler). */
@@ -154,7 +200,7 @@ public class JarvisVoicePlugin extends Plugin {
 
     @Override
     protected void handleOnPause() { // appli en arrière-plan : jamais de son laissé coupé
-        main.post(() -> { session++; unmuteNow(); });
+        main.post(() -> { session++; unmuteNow(); unduckNow(); });
         super.handleOnPause();
     }
 
