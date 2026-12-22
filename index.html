@@ -948,8 +948,8 @@ button{cursor:pointer}
     </aside>
 
     <section class="tv" id="tv" hidden aria-label="Vidéo">
-      <header><span class="label" id="tvKicker">Films</span><b id="tvTitle"></b><button id="tvExt" type="button">Ouvrir dans le navigateur</button><button id="tvClose" type="button" aria-label="Fermer la vidéo">×</button></header>
-      <iframe id="tvFrame" title="Vidéo" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
+      <header><span class="label" id="tvKicker">Films</span><b id="tvTitle"></b><button id="tvExt" type="button">Ouvrir dans YouTube</button><button id="tvClose" type="button" aria-label="Fermer la vidéo">×</button></header>
+      <iframe id="tvFrame" title="Vidéo" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
     </section>
     <section class="gallery" id="gallery" hidden aria-label="Photos">
       <header class="gal-head">
@@ -1884,38 +1884,63 @@ function restyleMap() { // changement de mode DNA : on recolore sans recharger l
   set('b3d', 'fill-extrusion-color', ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 6], 0, c.b0, 40, c.b1]);
   set('names', 'text-color', c.label); set('names', 'text-halo-color', c.halo);
 }
-/* Films et chaînes (sites configurés dans les réglages) — seulement à l'arrêt */
-const TV_DEF = { films: 'https://mewdew.xyz/', tv: 'https://mewdew.tv/' };
-const CHANNELS = ['tf1', 'france 2', 'france 3', 'france 4', 'france 5', 'france info', 'franceinfo', 'canal plus', 'canal\\+', 'c8', 'cstar', 'arte', 'm6', 'w9', 'tmc', 'tfx', 'nrj 12', 'lcp', 'bfm ?tv', 'bfm', 'cnews', 'lci', 'gulli', '6ter', 'rmc story', 'rmc decouverte', 'cherie 25', 'l equipe', 'rmc sport', 'bein sports?( \\d)?', 'eurosport( \\d)?', 'canal plus sport', 'paris premiere', 'tf1 series films'];
-const CHAN_RX = new RegExp('^(' + CHANNELS.join('|') + ')$');
+/* YouTube dans Jarvis (lecteur officiel intégré) — seulement à l'arrêt */
+const CHANNELS = ['tf1', 'france 2', 'france 3', 'france 4', 'france 5', 'france info', 'franceinfo', 'france 24', 'canal plus', 'c8', 'cstar', 'arte', 'm6', 'w9', 'tmc', 'tfx', 'lcp', 'bfm ?tv', 'bfm', 'cnews', 'lci', 'euronews', 'gulli', 'rmc story', 'l equipe', 'rmc sport', 'bein sports?( \\d)?', 'eurosport( \\d)?'];
+const CHAN_RX = new RegExp('^(' + CHANNELS.join('|') + ')( en direct| en live)?$');
 function parseVideo(q) {
   const t = norm(q).replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').trim().replace(/^jarvis /, '').replace(/ (stp|s il te plait|s il vous plait)$/, '');
-  let m = t.match(/^(?:lance|mets|met|affiche|passe|ouvre|regarde|on regarde|je veux regarder)(?: moi)? (?:la |une )?(?:chaine|chaines|tele|tv|television)(?: (.+))?$/);
-  if (m) return { kind: 'tv', q: (m[1] || '').replace(/^(de |la |le )/, '') };
-  m = t.match(/^(?:lance|mets|met|passe|ouvre|regarde|on regarde|je veux regarder)(?: moi)? (?:le |un |la |une )?(film|serie|episode|dessin anime)(?: (.+))?$/);
-  if (m) return { kind: 'films', q: (m[2] || '').replace(/^(de |du )/, '') };
-  m = t.match(/^(?:mets|met|passe|lance|ouvre|regarde)(?: moi)? (?:la |le )?(.+)$/);
-  if (m && CHAN_RX.test(m[1])) return { kind: 'tv', q: m[1] };
+  const V = '(?:lance|mets|met|affiche|passe|ouvre|regarde|on regarde|je veux regarder|cherche|trouve|joue)(?: moi)?';
+  let m = t.match(new RegExp('^' + V + ' (.+?) (?:sur|dans|avec) (?:youtube|you tube)$')) || t.match(/^(?:youtube|you tube) (.+)$/);
+  if (m) return { q: m[1].replace(/^(la video |une video |la |le |les )/, ''), live: / (en direct|en live)$/.test(m[1]) };
+  m = t.match(new RegExp('^' + V + ' (?:la |une )?(?:chaine|tele|tv|television)(?: (.+))?$'));
+  if (m) return { q: (m[1] || 'franceinfo').replace(/^(de |la |le )/, '').replace(/ (en direct|en live)$/, ''), live: true };
+  m = t.match(new RegExp('^' + V + ' (?:le |un |la |une )?(film|serie|episode|dessin anime|video|bande annonce)(?: (?:de |du |des )?(.+))?$'));
+  if (m && m[2]) return { q: (m[1] === 'bande annonce' ? 'bande annonce ' : m[1] === 'film' ? 'film ' : '') + m[2] };
+  m = t.match(new RegExp('^' + V + ' (?:la |le )?(.+)$'));
+  if (m && CHAN_RX.test(m[1])) return { q: m[1].replace(/ (en direct|en live)$/, ''), live: true };
+  if (m && / en direct$/.test(m[1]) && m[1].split(' ').length <= 4) return { q: m[1].replace(/ en direct$/, ''), live: true };
   return null;
 }
-function tvUrl(kind, q) {
-  const tpl = (AI.cfg[kind === 'tv' ? 'tvSite' : 'filmSite'] || TV_DEF[kind]).trim();
-  return q && tpl.indexOf('{q}') >= 0 ? tpl.replace('{q}', encodeURIComponent(q)) : tpl.replace('{q}', '');
+const yt = { list: [], i: 0, q: '', live: false };
+async function ytSearch(q, live) {
+  const key = (AI.cfg.ytKey || AI.cfg.key || '').trim();
+  if (!key) throw new Error('nokey');
+  const u = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=8&relevanceLanguage=fr&regionCode=FR&safeSearch=moderate'
+    + (live ? '&eventType=live' : '') + '&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(key);
+  const r = await fetch(u), j = await r.json().catch(() => ({}));
+  if (!r.ok) { const why = (j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason) || ''; throw new Error(/quota/i.test(why) ? 'quota' : r.status === 403 || r.status === 400 ? 'nokey' : 'net'); }
+  return (j.items || []).filter(x => x.id && x.id.videoId).map(x => ({ id: x.id.videoId, title: x.snippet.title.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&'), chan: x.snippet.channelTitle }));
 }
-function openVideo(v) {
-  const sp = S().speed;
-  if (sp != null && sp > 5) return "Seulement à l'arrêt, monsieur. Je vous l'ouvre dès que la voiture est immobilisée.";
-  const url = tvUrl(v.kind, v.q), tpl = AI.cfg[v.kind === 'tv' ? 'tvSite' : 'filmSite'] || TV_DEF[v.kind];
-  $('tvKicker').textContent = v.kind === 'tv' ? 'Télévision' : 'Films'; $('tvTitle').textContent = v.q || '';
-  $('tvFrame').src = url; $('tv').hidden = false; tvState.url = url;
+function ytShow() {
+  const v = yt.list[yt.i]; if (!v) return;
+  $('tvKicker').textContent = yt.live ? 'YouTube · direct' : 'YouTube'; $('tvTitle').textContent = v.title + (v.chan ? ' — ' + v.chan : '');
+  $('tvFrame').src = 'https://www.youtube.com/embed/' + v.id + '?autoplay=1&playsinline=1&rel=0&enablejsapi=1&hl=fr&origin=' + encodeURIComponent(location.origin);
+  $('tv').hidden = false;
   if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
-  const what = v.q ? `« ${v.q} »` : (v.kind === 'tv' ? 'la télévision' : 'les films');
-  return tpl.indexOf('{q}') >= 0 || !v.q ? `Voici ${what}, monsieur.` : `J'ouvre le site, monsieur : cherchez ${what} dans la page. Donnez-moi l'adresse de recherche du site dans les réglages et j'irai directement au bon endroit.`;
 }
-const tvState = { url: '' };
+async function openVideo(v) {
+  const sp = S().speed;
+  if (sp != null && sp > 5) return "Seulement à l'arrêt, monsieur. Demandez-le-moi quand la voiture est immobilisée.";
+  let list;
+  try { list = await ytSearch(v.q, v.live); }
+  catch (e) {
+    return e.message === 'nokey' ? "Il me faut une clé YouTube pour chercher les vidéos, monsieur. Ajoutez-la dans les réglages, rubrique YouTube."
+      : e.message === 'quota' ? "Le quota YouTube du jour est épuisé, monsieur. Il revient demain matin." : "YouTube ne répond pas. Vérifiez la connexion Internet.";
+  }
+  if (!list.length) return v.live ? `${v.q} ne diffuse pas en direct sur YouTube, monsieur.` : `Je ne trouve rien pour « ${v.q} » sur YouTube.`;
+  Object.assign(yt, { list, i: 0, q: v.q, live: !!v.live }); ytShow();
+  return v.live ? `${list[0].chan || v.q} en direct, monsieur.` : `Voici « ${list[0].title} », monsieur.`;
+}
+function ytCmd(func) { const f = $('tvFrame'); if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args: [] }), '*'); }
+function videoCmd(action) { // pause | play | toggle | next | previous
+  if (action === 'next' || action === 'previous') { if (!yt.list.length) return; yt.i = (yt.i + (action === 'next' ? 1 : yt.list.length - 1)) % yt.list.length; ytShow(); return; }
+  if (action === 'toggle') { yt.paused = !yt.paused; ytCmd(yt.paused ? 'pauseVideo' : 'playVideo'); return; }
+  yt.paused = action === 'pause'; ytCmd(yt.paused ? 'pauseVideo' : 'playVideo');
+}
+const videoOpen = () => !$('tv').hidden;
 function closeVideo() { if ($('tv').hidden) return false; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
 $('tvClose').addEventListener('click', closeVideo);
-$('tvExt').addEventListener('click', () => { if (tvState.url) window.open(tvState.url, '_blank'); });
+$('tvExt').addEventListener('click', () => { const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
 setInterval(() => { const sp = S().speed; if (sp != null && sp > 10 && closeVideo()) say('Vidéo coupée : la voiture roule, monsieur.'); }, 2000);
 // Actions d'écran que Jarvis peut faire sur demande (sans requête Gemini pour les plus courantes)
 function mapOverview() {
@@ -2848,6 +2873,7 @@ function renderMusic() {
   [...$('plist').children].forEach((li, i) => li.classList.toggle('on', i === music.i));
 }
 function musicCmd(action) { // action : toggle | play | pause | next | previous
+  if (videoOpen()) { videoCmd(action); return; }
   if (MEDIA) {
     if (!ms.granted) { MEDIA.openSettings(); return; }
     MEDIA.control({ action }).catch(() => say("Aucune appli de musique ne joue pour l'instant, monsieur."));
@@ -3050,7 +3076,11 @@ const LIVE_RX = /^(jarvis )?(donne moi |dis moi |montre moi |affiche |lis moi |q
 function answer(q) {
   const s = S(), t = norm(q), n = navInfo();
   { const a = uiLocal(t.replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').replace(/^jarvis /, '').trim()); if (a) return uiAction(a); }
-  { const v = parseVideo(q); if (v) return openVideo(v); }
+  { const v = parseVideo(q); if (v) { core.classList.add('think'); openVideo(v).then(r => { core.classList.remove('think'); say(r); }); return null; } }
+  if (videoOpen() && /^(video )?(suivante|suivant|precedente|precedent|pause|reprends|reprend|play|lecture|stop)( la video| video)?$/.test(t.replace(/[!?.,']/g, '').trim())) {
+    const w = t.replace(/[!?.,']/g, '').trim(); videoCmd(/suivant/.test(w) ? 'next' : /precedent/.test(w) ? 'previous' : /pause|stop/.test(w) ? 'pause' : 'play');
+    return /suivant|precedent/.test(w) ? `${yt.list[yt.i].title}.` : null;
+  }
   if (/^(ferme|coupe|arrete|stop)( la| le)? (video|film|tele|chaine|television)$/.test(t.replace(/[!?.,']/g, '').trim())) return closeVideo() ? 'Vidéo fermée.' : "Aucune vidéo n'est ouverte, monsieur.";
   if (LIVE_RX.test(t.replace(/[!?.,]/g, '').trim())) { showLiveNews(true).catch(() => say("Le fil d'info ne répond pas. Vérifiez la connexion Internet.")); return null; }
   if (/^(ferme|fermer|cache|retire|enleve)( la| le| les| tout| ca)?( fenetre| galerie| photos?)?[ .!]*$/.test(t)) { closeHolo(); $('gallery').hidden = true; return "C'est fermé."; }
@@ -3333,7 +3363,7 @@ const AI_TOOLS = [
   { name: 'itineraire_details', description: "Détails de l'itinéraire en cours et des itinéraires possibles : distance, durée, kilomètres d'autoroute, péages, grands axes (A7, N7…). Affiche la comparaison à l'écran." },
   { name: 'itineraire_options', description: "Modifie l'itinéraire en cours : éviter ou non autoroutes et péages, le plus rapide ou le plus court, ajouter ou retirer une ville de passage, choisir un des itinéraires possibles. Les options non précisées restent inchangées ; pour revenir au plus rapide sans restriction, mettre eviter_autoroute=false et eviter_peage=false.", parameters: { type: 'object', properties: { eviter_autoroute: { type: 'boolean' }, eviter_peage: { type: 'boolean' }, preference: { type: 'string', enum: ['rapide', 'court'] }, passer_par: { type: 'string' }, retirer_etape: { type: 'boolean' }, alternative: { type: 'integer', description: "Numéro de l'itinéraire possible à prendre (1 = premier)" } } } },
   { name: 'annuler_navigation', description: 'Arrête le guidage en cours.' },
-  { name: 'lancer_video', description: "Ouvre un film, une série ou une chaîne de télé à l'écran (sites films et TV du conducteur). Seulement à l'arrêt.", parameters: { type: 'object', properties: { type: { type: 'string', enum: ['film', 'chaine'] }, titre: { type: 'string', description: 'Titre du film/série ou nom de la chaîne' } }, required: ['type'] } },
+  { name: 'lancer_video', description: "Cherche et lit une vidéo YouTube dans l'écran de Jarvis (clip, bande-annonce, émission, chaîne en direct). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher sur YouTube' }, direct: { type: 'boolean', description: 'true pour une chaîne ou un événement en direct' } }, required: ['recherche'] } },
   { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
   { name: 'mode_dna', description: 'Change le mode d\'affichage DNA : D = Dynamic (sport, rouge), N = Natural (normal), A = All-weather (pluie).', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['D', 'N', 'A'] } }, required: ['mode'] } },
@@ -3367,7 +3397,7 @@ const AI_IMPL = {
     return res;
   },
   annuler_navigation: async () => { clearRoute(); return { ok: true }; },
-  lancer_video: async a => ({ ok: true, resultat: openVideo({ kind: a.type === 'chaine' ? 'tv' : 'films', q: a.titre || '' }) }),
+  lancer_video: async a => ({ ok: true, resultat: await openVideo({ q: a.recherche || '', live: !!a.direct }) }),
   jouer_musique: async a => playMusic({ query: a.recherche, focus: { titre: 'track', artiste: 'artist', album: 'album', playlist: 'playlist' }[a.type] || 'any', label: a.recherche }),
   musique: async a => { musicCmd(a.action); await new Promise(r => setTimeout(r, 900)); const v = musicView(); return { ok: true, titre: v.title, artiste: v.artist, en_lecture: v.playing }; },
   mode_dna: async a => { setDna(a.mode, true); modeTransition(a.mode); return { ok: true, mode: a.mode }; },
@@ -3452,8 +3482,7 @@ function openSettings(msg) {
     <label class="chk"><input type="checkbox" id="sFlash"> Flash info : annoncer les alertes et directs importants (franceinfo, toutes les 10 min)</label>
     <label class="chk"><input type="checkbox" id="sBreaks"> Copilote : me proposer une pause (après 2 h de route, 1 h la nuit)</label>
     <label class="chk"><input type="checkbox" id="sMsg2"> Lire mes messages à voix haute (WhatsApp, SMS…)</label>
-    <label>Site films (mettez {q} à la place du titre dans l'adresse de recherche)<input class="in" id="sFilm" type="url" spellcheck="false" placeholder="${TV_DEF.films}"></label>
-    <label>Site télé ({q} = nom de la chaîne)<input class="in" id="sTv" type="url" spellcheck="false" placeholder="${TV_DEF.tv}"></label>
+    <label>Clé YouTube (recherche de vidéos ; vide = essaie la clé Gemini)<input class="in" id="sYt" type="password" autocomplete="off" spellcheck="false" placeholder="Clé « YouTube Data API v3 »"></label>
     <div class="row"><button class="btn primary" id="sSave" type="button">Enregistrer</button><button class="btn" id="sTest" type="button">Tester</button><button class="btn" id="sBriefNow" type="button">Briefing</button></div>
     <p class="note" id="sMsg">${esc(msg || '')}</p>
     <p class="note">Le micro (bouton à gauche de la saisie, ou toucher le cercle de Jarvis) fonctionne sans réglage. L'écoute permanente consomme un peu plus de batterie. La clé reste sur cet appareil et n'est envoyée qu'à Google. Une question coûte 1 à 3 requêtes ; les commandes simples (mode sport, musique suivante, pages, nuit) et les boutons État, Diag, Entretien, Actus n'en coûtent aucune. Sans clé ou quota épuisé, Jarvis garde ses réponses intégrées.</p></div>`, { kicker: 'Jarvis', ms: 0 });
@@ -3472,9 +3501,9 @@ function openSettings(msg) {
     + `<p class="note">Requêtes comptées sur cet appareil aujourd'hui. Remise à zéro à ${aiResetTime()}.</p>`;
   $('sKey').value = AI.cfg.key; $('sModel').value = AI.cfg.model; $('sBrief').checked = AI.cfg.briefing; $('sVoice').checked = voiceOn;
   $('sWake').checked = !!AI.cfg.wake; $('sWake').disabled = !NATIVE; $('sSpeed').checked = AI.cfg.speedVoice !== false; $('sSounds').checked = AI.cfg.sounds !== false; $('sBreaks').checked = AI.cfg.breaks !== false; $('sFlash').checked = !!AI.cfg.flash; $('sMap3d').checked = AI.cfg.map3d !== false; $('sQuiet').checked = AI.cfg.quietBeep !== false; $('sMsg2').checked = !!AI.cfg.messages; $('sMsg2').disabled = !NATIVE;
-  $('sFilm').value = AI.cfg.filmSite || TV_DEF.films; $('sTv').value = AI.cfg.tvSite || TV_DEF.tv;
+  $('sYt').value = AI.cfg.ytKey || '';
   const save = () => {
-    AI.cfg = { key: $('sKey').value.trim(), model: $('sModel').value, briefing: $('sBrief').checked, wake: $('sWake').checked, speedVoice: $('sSpeed').checked, messages: $('sMsg2').checked, sounds: $('sSounds').checked, breaks: $('sBreaks').checked, flash: $('sFlash').checked, map3d: $('sMap3d').checked, quietBeep: $('sQuiet').checked, filmSite: $('sFilm').value.trim(), tvSite: $('sTv').value.trim() };
+    AI.cfg = { key: $('sKey').value.trim(), model: $('sModel').value, briefing: $('sBrief').checked, wake: $('sWake').checked, speedVoice: $('sSpeed').checked, messages: $('sMsg2').checked, sounds: $('sSounds').checked, breaks: $('sBreaks').checked, flash: $('sFlash').checked, map3d: $('sMap3d').checked, quietBeep: $('sQuiet').checked, ytKey: $('sYt').value.trim() };
     apply3d();
     store.set('ai', AI.cfg); setVoice($('sVoice').checked); AI.hist = [];
     if (mic.wake !== AI.cfg.wake) setWake(AI.cfg.wake);

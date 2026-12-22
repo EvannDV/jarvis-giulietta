@@ -22,6 +22,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(JarvisNotifPlugin.class);
         registerPlugin(JarvisUpdatePlugin.class);
         super.onCreate(savedInstanceState);
+        // YouTube intégré : lecture automatique avec le son, sans toucher l'écran
+        try { getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false); } catch (Exception e) {}
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemBars();
     }
