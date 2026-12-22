@@ -86,15 +86,11 @@ public class PlayerActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Object() {
-            @JavascriptInterface public void found(String kind, String id) { runOnUiThread(() -> resolved(kind, id)); }
+            @JavascriptInterface public void found(String kind, String id) { runOnUiThread(() -> { auto = null; if (plugin != null) plugin.resolved(kind, id); }); }
         }, "JarvisAuto");
         web.setWebViewClient(new WebViewClient() {
             @Override
-            public void onPageFinished(WebView v, String u) {
-                // si l'on touche soi-même un résultat, Jarvis retient quand même son numéro
-                Matcher lm = u == null ? null : Pattern.compile("/lecture/(m|s)-(\\d+)").matcher(u);
-                if (auto != null && lm != null && lm.find()) { auto = null; if (plugin != null) plugin.resolved(lm.group(1), lm.group(2)); return; }
-                if (auto != null && u != null && u.contains("/recherche")) v.evaluateJavascript(PICK.replace("$K", auto), null); }
+            public void onPageFinished(WebView v, String u) { inject(); }
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 // la page principale reste sur le site : les redirections vers des pubs sont bloquées
@@ -115,18 +111,18 @@ public class PlayerActivity extends Activity {
         web.loadUrl(url);
     }
 
-    // page de recherche mewdew : on ouvre tout seul le premier résultat du bon type (film / série)
-    private static final String PICK = "(function(){var want='$K',n=0;var t=setInterval(function(){n++;var as=document.querySelectorAll('a[href]'),first=null;"
-        + "for(var i=0;i<as.length;i++){var h=as[i].getAttribute('href')||'';var m=h.match(/(?:^|\\/)(m|s|film|films|movie|serie|series|tv)[-\\/](\\d+)/);if(!m)continue;"
-        + "var k=/^(s|serie|series|tv)$/.test(m[1])?'s':'m';if(!first)first=[k,m[2]];if(k===want){clearInterval(t);JarvisAuto.found(k,m[2]);return;}}"
-        + "if(n>=24){clearInterval(t);if(first)JarvisAuto.found(first[0],first[1]);}},500);})();";
-
-    private void resolved(String kind, String id) {
-        if (auto == null) return;
-        auto = null;
-        String u = "https://" + home + "/lecture/" + kind + "-" + id + ("s".equals(kind) ? "?s=" + autoS + "&e=" + autoE : "");
-        web.loadUrl(u);
-        if (plugin != null) plugin.resolved(kind, id);
+    private String script;
+    /** profil → premier résultat → lecture, tout seul (le site est une appli d'une seule page : le script tourne en continu) */
+    private void inject() {
+        try {
+            if (script == null) { java.io.InputStream in = getResources().openRawResource(R.raw.mewdew_auto); script = new String(readAll(in), "UTF-8"); }
+            String cfg = "window.__jvCfg={want:" + (auto == null ? "null" : "'" + auto + "'") + ",s:" + autoS + ",e:" + autoE + "};";
+            web.evaluateJavascript(cfg + script, null);
+        } catch (Exception ignored) {}
+    }
+    private static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); byte[] b = new byte[8192]; int n;
+        while ((n = in.read(b)) > 0) o.write(b, 0, n); in.close(); return o.toByteArray();
     }
 
     private boolean sameSite(String h) { // mewdew.xyz ↔ mewdew.tv : même site
