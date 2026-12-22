@@ -1879,7 +1879,9 @@ function parseVideo(q) {
   m = t.match(new RegExp('^' + V + ' (?:la |une )?(?:chaine|tele|tv|television)(?: (.+))?$'));
   if (m && m[1]) return { mw: 'tv', q: m[1].replace(/^(de |la |le )/, '').replace(/ (en direct|en live)$/, '') };
   m = t.match(new RegExp('^' + V + ' (?:le |un |la |une )?(film|serie|episode|dessin anime|video|bande annonce)(?: (?:de |du |des )?(.+))?$'));
-  if (m && m[2] && /^(film|serie|episode|dessin anime)$/.test(m[1])) return { mw: m[1] === 'serie' || m[1] === 'episode' ? 'serie' : 'film', q: m[2] };
+  if (m && m[2] && /^(film|serie|episode|dessin anime)$/.test(m[1])) return epParse({ mw: m[1] === 'serie' || m[1] === 'episode' ? 'serie' : 'film', q: m[2] });
+  m = t.match(new RegExp('^' + V + ' (.+?) (saison \\d+.*|episode \\d+.*)$'));
+  if (m) return epParse({ mw: 'serie', q: m[1] + ' ' + m[2] });
   if (m && m[2]) return { q: (m[1] === 'bande annonce' ? 'bande annonce ' : '') + m[2] };
   m = t.match(new RegExp('^' + V + ' (?:la |le )?(.+)$'));
   if (m && CHAN_RX.test(m[1])) return { mw: 'tv', q: m[1].replace(/ (en direct|en live)$/, '') };
@@ -1903,6 +1905,14 @@ function ytShow() {
   $('tv').hidden = false;
   if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
 }
+const NUMW = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, premier: 1, premiere: 1 };
+function epParse(v) {
+  const t = v.q.replace(/\b(un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|premier|premiere)\b/g, w => NUMW[w]);
+  const sm = t.match(/\bsaison (\d+)/), em = t.match(/\bepisode (\d+)/);
+  if (sm || em) { v.mw = 'serie'; v.s = sm ? +sm[1] : null; v.e = em ? +em[1] : null; v.q = t.replace(/[ ,]*(\bsaison \d+|\bepisode \d+)/g, '').replace(/ (de la serie|la serie)$/, '').trim(); }
+  return v;
+}
+const SERIES = store.get('series', {}); // dernier épisode vu par série
 /* mewdew : chaînes (mewdew.tv/regarder/<chaîne>) et films (mewdew.xyz/lecture/m-<n° TMDB>, trouvé via Wikidata) */
 const MW_SLUG = { 'canal plus': 'canal-plus', 'canal+': 'canal-plus', 'franceinfo': 'franceinfo', 'france info': 'franceinfo', 'bfm': 'bfm-tv', 'bfmtv': 'bfm-tv', 'l equipe': 'l-equipe', 'beinsport': 'bein-sports-1', 'bein sport': 'bein-sports-1', 'bein sports': 'bein-sports-1' };
 function mwSlug(q) {
@@ -1927,14 +1937,26 @@ async function openMewdew(v) {
     let r = null; try { r = await tmdbFromWikidata(v.q, v.mw === 'serie'); } catch (e) {}
     if (!r) return `Je ne trouve pas « ${v.q} » dans le catalogue, monsieur. Essayez avec le titre exact.`;
     url = `https://mewdew.xyz/lecture/${v.mw === 'serie' ? 's' : 'm'}-${r.tmdb}`; titre = r.titre;
+    if (v.mw === 'serie') {
+      const last = SERIES[r.tmdb] || { s: 1, e: 1 }, se = v.s || (v.e ? last.s : last.s), ep = v.e || (v.s && v.s !== last.s ? 1 : last.e);
+      SERIES[r.tmdb] = { s: se, e: ep, titre }; store.set('series', SERIES); mwEp = { id: r.tmdb, titre };
+      url += `?s=${se}&e=${ep}`; titre += ` · S${se} É${ep}`;
+    } else mwEp = null;
   }
   $('tvKicker').textContent = v.mw === 'tv' ? 'Télévision' : v.mw === 'serie' ? 'Série' : 'Film'; $('tvTitle').textContent = titre;
   $('tvExt').textContent = 'Ouvrir dans le navigateur'; mwUrl = url;
   $('tvFrame').src = url; $('tv').hidden = false; yt.list = [];
   if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
+  if (v.mw === 'serie' && mwEp) { const c = SERIES[mwEp.id]; return `${mwEp.titre}, saison ${c.s}, épisode ${c.e}. Bon visionnage, monsieur.`; }
   return v.mw === 'tv' ? `Voici ${titre}, monsieur.` : `Je lance « ${titre} », monsieur. Bon film.`;
 }
-let mwUrl = '';
+let mwUrl = '', mwEp = null;
+function mwEpisode(delta) { // « épisode suivant / précédent » pendant une série
+  if (!mwEp || $('tv').hidden) return null;
+  const c = SERIES[mwEp.id]; c.e = Math.max(1, c.e + delta); store.set('series', SERIES);
+  mwUrl = `https://mewdew.xyz/lecture/s-${mwEp.id}?s=${c.s}&e=${c.e}`; $('tvFrame').src = mwUrl; $('tvTitle').textContent = `${mwEp.titre} · S${c.s} É${c.e}`;
+  return `Saison ${c.s}, épisode ${c.e}.`;
+}
 async function openVideo(v) {
   const sp = S().speed;
   if (sp != null && sp > 5) return "Seulement à l'arrêt, monsieur. Demandez-le-moi quand la voiture est immobilisée.";
@@ -1957,7 +1979,7 @@ function videoCmd(action) { // pause | play | toggle | next | previous
   yt.paused = action === 'pause'; ytCmd(yt.paused ? 'pauseVideo' : 'playVideo');
 }
 const videoOpen = () => !$('tv').hidden;
-function closeVideo() { if ($('tv').hidden) return false; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
+function closeVideo() { if ($('tv').hidden) return false; mwEp = null; $('tv').hidden = true; $('tvFrame').src = 'about:blank'; return true; }
 $('tvClose').addEventListener('click', closeVideo);
 $('tvExt').addEventListener('click', () => { if (mwUrl) { window.open(mwUrl, '_blank'); return; } const v = yt.list[yt.i]; if (v) { window.open('https://www.youtube.com/watch?v=' + v.id, '_blank'); closeVideo(); } });
 setInterval(() => { const sp = S().speed; if (sp != null && sp > 10 && closeVideo()) say('Vidéo coupée : la voiture roule, monsieur.'); }, 2000);
@@ -3395,6 +3417,10 @@ function answer(q) {
   const s = S(), t = norm(q), n = navInfo();
   { const a = uiLocal(t.replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').replace(/^jarvis /, '').trim()); if (a) return uiAction(a); }
   { const v = parseVideo(q); if (v) { core.classList.add('think'); openVideo(v).then(r => { core.classList.remove('think'); say(r); }); return null; } }
+  { const w = t.replace(/[!?.,']/g, '').trim();
+    if (mwEp && videoOpen() && /^(episode |l episode )?(suivant|precedent)$|^(episode|l episode) (suivant|precedent)$|^(passe a l|mets l) episode (suivant|precedent)$/.test(w)) return mwEpisode(/precedent/.test(w) ? -1 : 1);
+    const se = w.match(/^(?:mets |passe a |lance )?(?:la )?saison (\d+)(?: episode (\d+))?$|^(?:mets |passe a |lance )?(?:l )?episode (\d+)$/);
+    if (mwEp && videoOpen() && se) { const c = SERIES[mwEp.id]; if (se[1]) { c.s = +se[1]; c.e = se[2] ? +se[2] : 1; } else c.e = +se[3]; return mwEpisode(0); } }
   if (videoOpen() && /^(video )?(suivante|suivant|precedente|precedent|pause|reprends|reprend|play|lecture|stop)( la video| video)?$/.test(t.replace(/[!?.,']/g, '').trim())) {
     const w = t.replace(/[!?.,']/g, '').trim(); videoCmd(/suivant/.test(w) ? 'next' : /precedent/.test(w) ? 'previous' : /pause|stop/.test(w) ? 'pause' : 'play');
     return /suivant|precedent/.test(w) ? `${yt.list[yt.i].title}.` : null;
@@ -3690,7 +3716,7 @@ const AI_TOOLS = [
   { name: 'itineraire_details', description: "Détails de l'itinéraire en cours et des itinéraires possibles : distance, durée, kilomètres d'autoroute, péages, grands axes (A7, N7…). Affiche la comparaison à l'écran." },
   { name: 'itineraire_options', description: "Modifie l'itinéraire en cours : éviter ou non autoroutes et péages, le plus rapide ou le plus court, ajouter ou retirer une ville de passage, choisir un des itinéraires possibles. Les options non précisées restent inchangées ; pour revenir au plus rapide sans restriction, mettre eviter_autoroute=false et eviter_peage=false.", parameters: { type: 'object', properties: { eviter_autoroute: { type: 'boolean' }, eviter_peage: { type: 'boolean' }, preference: { type: 'string', enum: ['rapide', 'court'] }, passer_par: { type: 'string' }, retirer_etape: { type: 'boolean' }, alternative: { type: 'integer', description: "Numéro de l'itinéraire possible à prendre (1 = premier)" } } } },
   { name: 'annuler_navigation', description: 'Arrête le guidage en cours.' },
-  { name: 'lancer_video', description: "Lit une vidéo dans l'écran de Jarvis : film, série ou chaîne de télé (mewdew), ou vidéo YouTube (clip, bande-annonce, émission). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Titre du film/série, nom de la chaîne, ou recherche YouTube' }, source: { type: 'string', enum: ['film', 'serie', 'chaine', 'youtube'] }, direct: { type: 'boolean', description: 'YouTube : true pour un direct' } }, required: ['recherche', 'source'] } },
+  { name: 'lancer_video', description: "Lit une vidéo dans l'écran de Jarvis : film, série ou chaîne de télé (mewdew), ou vidéo YouTube (clip, bande-annonce, émission). Seulement à l'arrêt.", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Titre du film/série, nom de la chaîne, ou recherche YouTube' }, source: { type: 'string', enum: ['film', 'serie', 'chaine', 'youtube'] }, saison: { type: 'integer' }, episode: { type: 'integer' }, direct: { type: 'boolean', description: 'YouTube : true pour un direct' } }, required: ['recherche', 'source'] } },
   { name: 'blind_test', description: "Lance un blind test musical (10 extraits) ; categorie facultative : années 80, rap, rock, français, international…", parameters: { type: 'object', properties: { categorie: { type: 'string' } } } },
   { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
@@ -3725,7 +3751,7 @@ const AI_IMPL = {
     return res;
   },
   annuler_navigation: async () => { clearRoute(); return { ok: true }; },
-  lancer_video: async a => ({ ok: true, resultat: await openVideo(a.source === 'youtube' || !a.source ? { q: a.recherche || '', live: !!a.direct } : { q: a.recherche || '', mw: a.source === 'chaine' ? 'tv' : a.source }) }),
+  lancer_video: async a => ({ ok: true, resultat: await openVideo(a.source === 'youtube' || !a.source ? { q: a.recherche || '', live: !!a.direct } : { q: a.recherche || '', mw: a.source === 'chaine' ? 'tv' : a.source, s: a.saison || null, e: a.episode || null }) }),
   blind_test: async a => { blindLocal('lance un blind test' + (a.categorie ? ' ' + a.categorie : '')); return { ok: true, lance: true }; },
   jouer_musique: async a => playMusic({ query: a.recherche, focus: { titre: 'track', artiste: 'artist', album: 'album', playlist: 'playlist' }[a.type] || 'any', label: a.recherche }),
   musique: async a => { musicCmd(a.action); await new Promise(r => setTimeout(r, 900)); const v = musicView(); return { ok: true, titre: v.title, artiste: v.artist, en_lecture: v.playing }; },
