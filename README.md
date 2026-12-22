@@ -36,6 +36,12 @@ Si une version plus récente casse l'OBD, revenir à celle-ci :
 - **YouTube dans Jarvis** : « mets la bande-annonce de Dune sur YouTube », « mets franceinfo en direct », « regarde la série … », puis « pause », « reprends », « vidéo suivante », « ferme la vidéo ». Lecteur YouTube officiel intégré, recherche par clé « YouTube Data API v3 » (réglages). Seulement à l'arrêt ; la vidéo se ferme si la voiture roule.
 - **Guide touristique** (réglages) : châteaux, lacs, sommets et monuments annoncés sur la route avec photo (Wikipédia) ; « qu'y a-t-il à voir autour ? », « parle-m'en plus ».
 - **Blind test** : « lance un blind test (années 80 / rap / rock / français…) » — 10 extraits sur Spotify, réponses sans dire « Jarvis », indices, score et record.
+- **Arrêts sur le trajet** : « trouve-moi un McDo sur la route », « une boulangerie dans 10 minutes », « une station Total » → le plus pertinent le long de l'itinéraire, puis « On s'y arrête ? » (oui = étape).
+- **Mémoire** : « retiens que je fais le plein chez Leclerc », « qu'est-ce que tu sais sur moi ? », « oublie que … » ; Gemini s'en sert.
+- **Suivi naturel** : « et demain ? » après la météo, « et en passant par Megève ? », « et sans péage ? », « et une boulangerie ? »…
+- **Coût du trajet** : gazole + péages estimés à chaque itinéraire, comparaison sans péage et bascule sur « oui » ; « combien coûte le trajet ? ».
+- **Rappels au stationnement** (contact coupé) : feux la nuit, tablette au soleil, batterie, gel ; « où je suis garé ? ».
+- **Saison** : pneus hiver (loi Montagne, Haute-Savoie) / été selon les températures, rappel mensuel de pression.
 - **Coaching vocal au banc** : moteur froid, rapport, régime de départ, « C'est parti », paliers 2 000 / 3 000 / 4 000, « Relâchez ! », puis analyse de la courbe et comparaison avec la mesure précédente.
 - **« Mets … » lance la musique demandée dans Spotify** (appli Android) : « mets Highway Star de Deep Purple », « joue du Daft Punk », « lance ma playlist Route », « mets l'album Discovery ». Sans requête Gemini. Titre exact avec Spotify Premium ; avec un compte gratuit, Spotify peut lancer l'artiste en aléatoire.
 - **La musique baisse quand Jarvis parle** (appli Android) : Spotify ou toute autre appli baisse le temps de la phrase, puis remonte.
