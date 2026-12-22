@@ -1937,52 +1937,42 @@ function mwSlug(q) {
   k = k.replace(/\bsports? (\d)\b/, 'sports $1').replace(/^bein sport (\d)$/, 'bein sports $1');
   return MW_SLUG[k] || k.replace(/\+/g, ' plus').trim().replace(/\s+/g, '-');
 }
-async function tmdbFromWikidata(title, serie) {
-  const W = 'https://www.wikidata.org/w/api.php?format=json&origin=*', prop0 = serie ? 'P4983' : 'P4947';
-  // recherche plein texte (mots dans n'importe quel ordre), limitée aux fiches qui ont un numéro TMDB
-  const clean = norm(title).replace(/[^a-z0-9 ]/g, ' ').replace(/\b(le|la|les|l|un|une|des|du|de|d|film|serie|the)\b/g, ' ').replace(/\s+/g, ' ').trim();
-  let ids = [];
-  try { const sr = await fetch(`${W}&action=query&list=search&srlimit=8&srsearch=${encodeURIComponent(clean + ' haswbstatement:' + prop0)}`).then(r => r.json());
-    ids = ((sr.query && sr.query.search) || []).map(x => x.title).filter(x => /^Q\d+$/.test(x)); } catch (e) {}
-  if (!ids.length) { const sr = await fetch(`${W}&action=wbsearchentities&type=item&limit=8&language=fr&uselang=fr&search=${encodeURIComponent(title)}`).then(r => r.json()); ids = (sr.search || []).map(x => x.id); }
-  if (!ids.length) return null;
-  const en = await fetch(`${W}&action=wbgetentities&props=claims|labels&languages=fr|en&ids=${ids.join('|')}`).then(r => r.json());
-  const prop = serie ? 'P4983' : 'P4947';
-  for (const id of ids) { const e = en.entities && en.entities[id], c = e && e.claims && e.claims[prop];
-    if (c && c[0] && c[0].mainsnak.datavalue) return { tmdb: c[0].mainsnak.datavalue.value, titre: (e.labels.fr || e.labels.en || {}).value || title }; }
-  return null;
-}
 async function openMewdew(v) {
-  let url, titre = v.q;
+  // mewdew a son propre catalogue : on passe par sa recherche (mewdew.xyz/recherche?q=…), le lecteur ouvre le 1er résultat
+  let url, titre = v.q.replace(/(^|\s)\S/g, c => c.toUpperCase()), auto = null, se = 1, ep = 1;
   if (v.mw === 'tv') url = 'https://mewdew.tv/regarder/' + mwSlug(v.q);
   else {
-    let r = null; try { r = await tmdbFromWikidata(v.q, v.mw === 'serie'); } catch (e) {}
-    if (!r) return `Je ne trouve pas « ${v.q} » dans le catalogue, monsieur. Essayez avec le titre exact.`;
-    url = `https://mewdew.xyz/lecture/${v.mw === 'serie' ? 's' : 'm'}-${r.tmdb}`; titre = r.titre;
-    if (v.mw === 'serie') {
-      const last = SERIES[r.tmdb] || { s: 1, e: 1 }, se = v.s || (v.e ? last.s : last.s), ep = v.e || (v.s && v.s !== last.s ? 1 : last.e);
-      SERIES[r.tmdb] = { s: se, e: ep, titre }; store.set('series', SERIES); mwEp = { id: r.tmdb, titre };
-      url += `?s=${se}&e=${ep}`; titre += ` · S${se} É${ep}`;
-    } else mwEp = null;
+    const key = norm(v.q).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(), kind = v.mw === 'serie' ? 's' : 'm';
+    const known = MW_IDS[kind + ':' + key];
+    if (kind === 's') {
+      const last = (known && SERIES[known.id]) || { s: 1, e: 1 }; se = v.s || last.s; ep = v.e || (v.s && v.s !== last.s ? 1 : last.e);
+    }
+    if (known) { url = `https://mewdew.xyz/lecture/${kind}-${known.id}` + (kind === 's' ? `?s=${se}&e=${ep}` : ''); if (kind === 's') { SERIES[known.id] = { s: se, e: ep, titre }; store.set('series', SERIES); } }
+    else { url = 'https://mewdew.xyz/recherche?q=' + encodeURIComponent(v.q).replace(/%20/g, '+'); auto = kind; mwPending = { key: kind + ':' + key, titre, s: se, e: ep }; }
+    mwEp = kind === 's' ? { id: known ? known.id : null, titre } : null;
+    if (kind === 's') titre += ` · S${se} É${ep}`;
   }
   mwUrl = url; yt.list = [];
-  if (PLAYER) { mwNative = true; closeVideo(true); PLAYER.open({ url, title: titre }); } // vraie fenêtre plein écran : mewdew refuse d'être affiché dans une page
-  else {
-    $('tvKicker').textContent = v.mw === 'tv' ? 'Télévision' : v.mw === 'serie' ? 'Série' : 'Film'; $('tvTitle').textContent = titre;
-    window.open(url, '_blank'); // le site refuse d'être affiché dans une page : nouvel onglet
-  }
+  if (PLAYER) { mwNative = true; closeVideo(true); PLAYER.open(auto ? { url, title: titre, auto, s: se, e: ep } : { url, title: titre }); } // vraie fenêtre plein écran : mewdew refuse d'être affiché dans une page
+  else window.open(url, '_blank'); // le site refuse d'être affiché dans une page : nouvel onglet
   if (MEDIA) MEDIA.control({ action: 'pause' }).catch(() => {});
-  if (v.mw === 'serie' && mwEp) { const c = SERIES[mwEp.id]; return `${mwEp.titre}, saison ${c.s}, épisode ${c.e}. Bon visionnage, monsieur.`; }
+  if (v.mw === 'serie') return `${titre.replace(/ · S(\d+) É(\d+)$/, ', saison $1, épisode $2')}. Bon visionnage, monsieur.`;
   return v.mw === 'tv' ? `Voici ${titre}, monsieur.` : `Je lance « ${titre} », monsieur. Bon film.`;
 }
-let mwUrl = '', mwEp = null, mwNative = false;
+const MW_IDS = store.get('mwids', {}); // titre → numéro mewdew, appris à la première recherche
+let mwUrl = '', mwEp = null, mwNative = false, mwPending = null;
 const PLAYER = NATIVE && window.Capacitor.Plugins.JarvisPlayer ? window.Capacitor.Plugins.JarvisPlayer : null;
-if (PLAYER) PLAYER.addListener('closed', o => { // retour dans Jarvis : on retient l'épisode où l'on s'est arrêté
-  mwNative = false; const m = String(o.url || '').match(/\/lecture\/s-(\d+)\?s=(\d+)&e=(\d+)/);
-  if (m && SERIES[m[1]]) { SERIES[m[1]].s = +m[2]; SERIES[m[1]].e = +m[3]; store.set('series', SERIES); }
-});
+if (PLAYER) {
+  PLAYER.addListener('resolved', o => { if (!mwPending) return;
+    MW_IDS[mwPending.key] = { id: o.id }; store.set('mwids', MW_IDS);
+    if (o.kind === 's') { SERIES[o.id] = { s: mwPending.s, e: mwPending.e, titre: mwPending.titre }; store.set('series', SERIES); mwEp = { id: o.id, titre: mwPending.titre }; }
+    mwPending = null; });
+  PLAYER.addListener('closed', o => { // retour dans Jarvis : on retient l'épisode où l'on s'est arrêté
+    mwNative = false; const m = String(o.url || '').match(/\/lecture\/s-(\d+)\?s=(\d+)&e=(\d+)/);
+    if (m && SERIES[m[1]]) { SERIES[m[1]].s = +m[2]; SERIES[m[1]].e = +m[3]; store.set('series', SERIES); } });
+}
 function mwEpisode(delta) { // « épisode suivant / précédent » pendant une série
-  if (!mwEp || (!mwNative && $('tv').hidden)) return null;
+  if (!mwEp || !mwEp.id || (!mwNative && $('tv').hidden)) return null;
   const c = SERIES[mwEp.id]; c.e = Math.max(1, c.e + delta); store.set('series', SERIES);
   mwUrl = `https://mewdew.xyz/lecture/s-${mwEp.id}?s=${c.s}&e=${c.e}`;
   if (mwNative && PLAYER) PLAYER.open({ url: mwUrl, title: `${mwEp.titre} · S${c.s} É${c.e}` }); else { $('tvFrame').src = mwUrl; $('tvTitle').textContent = `${mwEp.titre} · S${c.s} É${c.e}`; }
@@ -3451,9 +3441,9 @@ function answer(q) {
   { const a = uiLocal(t.replace(/[!?.,']/g, ' ').replace(/\s+/g, ' ').replace(/^jarvis /, '').trim()); if (a) return uiAction(a); }
   { const v = parseVideo(q); if (v) { core.classList.add('think'); openVideo(v).then(r => { core.classList.remove('think'); say(r); }); return null; } }
   { const w = t.replace(/[!?.,']/g, '').trim();
-    if (mwEp && videoOpen() && /^(episode |l episode )?(suivant|precedent)$|^(episode|l episode) (suivant|precedent)$|^(passe a l|mets l) episode (suivant|precedent)$/.test(w)) return mwEpisode(/precedent/.test(w) ? -1 : 1);
+    if (mwEp && mwEp.id && videoOpen() && /^(episode |l episode )?(suivant|precedent)$|^(episode|l episode) (suivant|precedent)$|^(passe a l|mets l) episode (suivant|precedent)$/.test(w)) return mwEpisode(/precedent/.test(w) ? -1 : 1);
     const se = w.match(/^(?:mets |passe a |lance )?(?:la )?saison (\d+)(?: episode (\d+))?$|^(?:mets |passe a |lance )?(?:l )?episode (\d+)$/);
-    if (mwEp && videoOpen() && se) { const c = SERIES[mwEp.id]; if (se[1]) { c.s = +se[1]; c.e = se[2] ? +se[2] : 1; } else c.e = +se[3]; return mwEpisode(0); } }
+    if (mwEp && mwEp.id && videoOpen() && se) { const c = SERIES[mwEp.id]; if (se[1]) { c.s = +se[1]; c.e = se[2] ? +se[2] : 1; } else c.e = +se[3]; return mwEpisode(0); } }
   if (videoOpen() && /^(video )?(suivante|suivant|precedente|precedent|pause|reprends|reprend|play|lecture|stop)( la video| video)?$/.test(t.replace(/[!?.,']/g, '').trim())) {
     const w = t.replace(/[!?.,']/g, '').trim(); videoCmd(/suivant/.test(w) ? 'next' : /precedent/.test(w) ? 'previous' : /pause|stop/.test(w) ? 'pause' : 'play');
     return /suivant|precedent/.test(w) ? `${yt.list[yt.i].title}.` : null;

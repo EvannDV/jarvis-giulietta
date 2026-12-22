@@ -15,10 +15,11 @@ public class JarvisPlayerPlugin extends Plugin {
         String url = call.getString("url");
         if (url == null) { call.reject("adresse manquante"); return; }
         PlayerActivity.plugin = this;
-        if (PlayerActivity.current != null) { PlayerActivity.current.runOnUiThread(() -> PlayerActivity.current.go(url, call.getString("title"))); call.resolve(); return; }
+        if (PlayerActivity.current != null) { PlayerActivity.current.runOnUiThread(() -> PlayerActivity.current.go(url, call.getString("title"), call.getString("auto"), call.getInt("s", 1), call.getInt("e", 1))); call.resolve(); return; }
         Intent i = new Intent(getContext(), PlayerActivity.class);
         i.putExtra("url", url);
         i.putExtra("title", call.getString("title", ""));
+        if (call.getString("auto") != null) { i.putExtra("auto", call.getString("auto")); i.putExtra("s", call.getInt("s", 1)); i.putExtra("e", call.getInt("e", 1)); }
         getActivity().startActivity(i);
         call.resolve();
     }
@@ -27,6 +28,10 @@ public class JarvisPlayerPlugin extends Plugin {
     public void close(PluginCall call) {
         if (PlayerActivity.current != null) PlayerActivity.current.runOnUiThread(() -> { if (PlayerActivity.current != null) PlayerActivity.current.finish(); });
         call.resolve();
+    }
+
+    void resolved(String kind, String id) {
+        JSObject o = new JSObject(); o.put("kind", kind); o.put("id", id); notifyListeners("resolved", o);
     }
 
     void closed(String url) {
