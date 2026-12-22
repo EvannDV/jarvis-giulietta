@@ -1,5 +1,6 @@
 package fr.evanndv.jarvis;
 
+import android.app.SearchManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -10,8 +11,10 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 
@@ -194,6 +197,67 @@ public class JarvisMediaPlugin extends Plugin implements MediaSessionManager.OnA
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getContext().startActivity(i);
         call.resolve();
+    }
+
+    private static final String SPOTIFY = "com.spotify.music";
+
+    private static Bundle searchExtras(String query, String focus, String title, String artist, String album) {
+        Bundle b = new Bundle();
+        b.putString(SearchManager.QUERY, query);
+        if ("track".equals(focus)) b.putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio");
+        else if ("artist".equals(focus)) b.putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE);
+        else if ("album".equals(focus)) b.putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Albums.ENTRY_CONTENT_TYPE);
+        else if ("playlist".equals(focus)) b.putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE);
+        else b.putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+        if (title != null) b.putString(MediaStore.EXTRA_MEDIA_TITLE, title);
+        if (artist != null) b.putString(MediaStore.EXTRA_MEDIA_ARTIST, artist);
+        if (album != null) b.putString(MediaStore.EXTRA_MEDIA_ALBUM, album);
+        return b;
+    }
+
+    /**
+     * Lance une musique précise : « Highway Star », « Daft Punk », « ma playlist Route »…
+     * 1) Spotify joue déjà ou est ouvert : on lui demande directement (sans quitter Jarvis).
+     * 2) Sinon : on ouvre Spotify avec la recherche (comme l'Assistant Google), puis on revient sur Jarvis.
+     */
+    @PluginMethod
+    public void playSearch(PluginCall call) {
+        final String query = call.getString("query", "");
+        final String focus = call.getString("focus", "any");
+        final Bundle extras = searchExtras(query, focus, call.getString("title"), call.getString("artist"), call.getString("album"));
+        if (query.trim().isEmpty()) { call.reject("Rien à chercher"); return; }
+        // 1) session Spotify active
+        if (granted() && sessionManager != null) {
+            try {
+                for (MediaController c : sessionManager.getActiveSessions(listenerComponent)) {
+                    if (SPOTIFY.equals(c.getPackageName())) {
+                        c.getTransportControls().playFromSearch(query, extras);
+                        JSObject o = new JSObject(); o.put("via", "session"); call.resolve(o); return;
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        // 2) ouverture de Spotify avec la recherche
+        Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+        i.putExtras(extras);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        boolean spotify = true;
+        try { getContext().getPackageManager().getPackageInfo(SPOTIFY, 0); i.setPackage(SPOTIFY); } catch (Exception e) { spotify = false; }
+        try {
+            getContext().startActivity(i);
+        } catch (Exception e) {
+            call.reject(spotify ? "Spotify n'a pas accepté la demande" : "Aucune appli de musique ne sait lancer une recherche");
+            return;
+        }
+        // retour sur Jarvis quelques secondes plus tard (Spotify continue de jouer)
+        main.postDelayed(() -> {
+            try {
+                Intent back = new Intent(getContext(), MainActivity.class);
+                back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                getContext().startActivity(back);
+            } catch (Exception ignored) { }
+        }, 3500);
+        JSObject o = new JSObject(); o.put("via", spotify ? "spotify" : "autre"); call.resolve(o);
     }
 
     @PluginMethod

@@ -2718,6 +2718,31 @@ function musicCmd(action) { // action : toggle | play | pause | next | previous
   else music.playing = action === 'toggle' ? !music.playing : action === 'play';
   renderMusic();
 }
+// « mets Highway Star de Deep Purple », « joue du Daft Punk », « lance ma playlist Route », « mets l'album Discovery »
+const PLAY_RX = /^\s*(?:jarvis[,\s]+)?(?:mets?(?:[\s-]+moi)?|joue(?:[\s-]+moi)?|lance(?:[\s-]+moi)?|passe(?:[\s-]+moi)?|fais(?:[\s-]+moi)?\s+[ée]couter|je veux [ée]couter|j'ai envie d'[ée]couter)\s+(.{2,})$/i;
+function parsePlay(q) {
+  const m = q.match(PLAY_RX); if (!m) return null;
+  let r = m[1].trim().replace(/[.!?]+$/, '').replace(/\s+(sur|dans|avec)\s+spotify$/i, '');
+  const n = norm(r);
+  // ce ne sont pas des musiques : commandes existantes
+  if (/^(la |le |de la |)(musique|chanson|titre|son)( suivante| suivant| precedente| precedent| en pause)?$/.test(n) || /^(en )?(pause|play|lecture)$/.test(n)
+    || /^(le |en |au )?mode\b|^(la |le )?(carte|gps|page|banc|diagnostic|demo|nuit|jour|navigation|chrono)\b|^(sur |la )?(conduite|nav|moteur|perf|garage)\b/.test(n)) return null;
+  let focus = 'any', title = null, artist = null, album = null, query = r;
+  let x;
+  if ((x = r.match(/^(?:ma |la |une )?playlist\s+(.+)$/i))) { focus = 'playlist'; query = x[1]; }
+  else if ((x = r.match(/^(?:l'|l\s|le dernier )?album\s+(.+?)(?:\s+de\s+(.+))?$/i))) { focus = 'album'; album = x[1]; artist = x[2] || null; query = x[2] ? x[1] + ' ' + x[2] : x[1]; }
+  else if ((x = r.match(/^(?:la chanson|le titre|le morceau|le son)\s+(.+?)(?:\s+de\s+(.+))?$/i))) { focus = 'track'; title = x[1]; artist = x[2] || null; query = x[2] ? x[1] + ' ' + x[2] : x[1]; }
+  else if ((x = r.match(/^(?:du|de la|des|de l'|de|un peu de|quelque chose de)\s+(.+)$/i))) { focus = 'artist'; artist = x[1]; query = x[1]; }
+  else if ((x = r.match(/^(.+?)\s+de\s+(.+)$/i))) { focus = 'track'; title = x[1]; artist = x[2]; query = x[1] + ' ' + x[2]; }
+  return { query: query.trim(), focus, title, artist, album, label: r };
+}
+async function playMusic(p) {
+  if (!MEDIA || !MEDIA.playSearch) return { ok: false, raison: "seule l'appli Android peut lancer une musique précise" };
+  try {
+    const r = await MEDIA.playSearch({ query: p.query, focus: p.focus, title: p.title || undefined, artist: p.artist || undefined, album: p.album || undefined });
+    return { ok: true, via: r.via, recherche: p.query };
+  } catch (e) { return { ok: false, raison: (e && e.message) || "Spotify n'a pas répondu" }; }
+}
 const mNext = d => { music.i = (music.i + d + TRACKS.length) % TRACKS.length; music.pos = 0; renderMusic(); };
 if (MEDIA) {
   $('plist').hidden = true;
@@ -2944,6 +2969,12 @@ function answer(q) {
     const b0 = perf.best['0-100'][0], b8 = perf.best['80-120'][0];
     return b0 || b8 ? `Vos records : ${b0 ? fr(b0.t, 1) + ' s sur le 0 à 100' : 'pas encore de 0 à 100'}${b8 ? ', ' + fr(b8.t, 1) + ' s sur le 80 à 120' : ''}.` : 'Aucun chrono enregistré. Page Perf, puis un essai, et je m\'occupe du reste.';
   }
+  const pm = parsePlay(q);
+  if (pm) {
+    playMusic(pm).then(r => say(r.ok ? (r.via === 'session' ? pick([`C'est parti, monsieur : ${pm.label}.`, `${pm.label}, monsieur. Excellent choix.`, `Je lance ${pm.label}.`]) : `J'ouvre Spotify sur ${pm.label}, monsieur. Je reviens à l'écran dans un instant.`)
+      : `Je n'ai pas pu lancer ${pm.label} : ${r.raison}.`));
+    return null;
+  }
   if (/musique|chanson|titre|suivant|pause|lecture|joue|play/.test(t)) {
     const act = /precedent|avant/.test(t) ? 'previous' : /suivant|next|change/.test(t) ? 'next' : /pause|stop|coupe/.test(t) ? 'pause' : 'play';
     musicCmd(act);
@@ -3159,6 +3190,7 @@ const AI_TOOLS = [
   { name: 'itineraire_details', description: "Détails de l'itinéraire en cours et des itinéraires possibles : distance, durée, kilomètres d'autoroute, péages, grands axes (A7, N7…). Affiche la comparaison à l'écran." },
   { name: 'itineraire_options', description: "Modifie l'itinéraire en cours : éviter ou non autoroutes et péages, le plus rapide ou le plus court, ajouter ou retirer une ville de passage, choisir un des itinéraires possibles. Les options non précisées restent inchangées ; pour revenir au plus rapide sans restriction, mettre eviter_autoroute=false et eviter_peage=false.", parameters: { type: 'object', properties: { eviter_autoroute: { type: 'boolean' }, eviter_peage: { type: 'boolean' }, preference: { type: 'string', enum: ['rapide', 'court'] }, passer_par: { type: 'string' }, retirer_etape: { type: 'boolean' }, alternative: { type: 'integer', description: "Numéro de l'itinéraire possible à prendre (1 = premier)" } } } },
   { name: 'annuler_navigation', description: 'Arrête le guidage en cours.' },
+  { name: 'jouer_musique', description: "Lance une musique précise dans Spotify : un titre, un artiste, un album ou une playlist (ex. « Highway Star Deep Purple », « Daft Punk », « playlist Route »).", parameters: { type: 'object', properties: { recherche: { type: 'string', description: 'Ce qu\'il faut chercher : titre et/ou artiste, album, nom de playlist' }, type: { type: 'string', enum: ['titre', 'artiste', 'album', 'playlist', 'peu importe'] } }, required: ['recherche'] } },
   { name: 'musique', description: 'Contrôle la musique en cours (Spotify, YouTube Music… dans l\'appli).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] } },
   { name: 'mode_dna', description: 'Change le mode d\'affichage DNA : D = Dynamic (sport, rouge), N = Natural (normal), A = All-weather (pluie).', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['D', 'N', 'A'] } }, required: ['mode'] } },
   { name: 'afficher_page', description: 'Affiche une page de l\'interface.', parameters: { type: 'object', properties: { page: { type: 'string', enum: ['conduite', 'nav', 'moteur', 'perf', 'garage'] } }, required: ['page'] } },
@@ -3190,6 +3222,7 @@ const AI_IMPL = {
     return res;
   },
   annuler_navigation: async () => { clearRoute(); return { ok: true }; },
+  jouer_musique: async a => playMusic({ query: a.recherche, focus: { titre: 'track', artiste: 'artist', album: 'album', playlist: 'playlist' }[a.type] || 'any', label: a.recherche }),
   musique: async a => { musicCmd(a.action); await new Promise(r => setTimeout(r, 900)); const v = musicView(); return { ok: true, titre: v.title, artiste: v.artist, en_lecture: v.playing }; },
   mode_dna: async a => { setDna(a.mode, true); modeTransition(a.mode); return { ok: true, mode: a.mode }; },
   afficher_page: async a => { goPage(PAGE_IDS[a.page] || 'drive'); return { ok: true }; },
@@ -4341,7 +4374,7 @@ const UPD_INSTALL_RX = /(installe|lance|fais|telecharge).*(mise a jour|derniere 
 const UPD_CHECK_RX = /(y a|il y a|est ce qu).*(mise a jour|nouvelle version)|verifie.*(mise a jour|version)|quelle version/;
 function isQuickCommand(q) {
   const t = norm(q).replace(/[!?.,]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^jarvis /, '').replace(/ (stp|s il te plait|s il vous plait)$/, '');
-  return /^(etat moteur|diagnostic|entretien|actualites|mode demo|mode simulation)$/.test(t) || LIVE_RX.test(t)
+  return !!parsePlay(q) || /^(etat moteur|diagnostic|entretien|actualites|mode demo|mode simulation)$/.test(t) || LIVE_RX.test(t)
     || /^(ferme|fermer|cache|retire|enleve)( la| le| les| tout| ca)?( fenetre| galerie| photos?)?$/.test(t)
     || FUEL_RX.test(t) || UPD_INSTALL_RX.test(t) || UPD_CHECK_RX.test(t)
     || /^(passe |mets |active |bascule )?(en |le )?mode (sport|dynamic|d|pluie|all ?weather|a|normal|natural|n|nuit|jour)$/.test(t)
