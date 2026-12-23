@@ -87,7 +87,8 @@ public class PlayerActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Object() {
-            @JavascriptInterface public void openAd(String url) { runOnUiThread(() -> adWindow(url)); }
+            @JavascriptInterface public void openAd(String url) { runOnUiThread(() -> adWindow(url, null)); }
+            @JavascriptInterface public void openAd2(String url, String tok) { runOnUiThread(() -> adWindow(url, tok)); }
             @JavascriptInterface public void found(String kind, String id) { runOnUiThread(() -> { auto = null; if (plugin != null) plugin.resolved(kind, id); }); }
         }, "JarvisAuto");
         web.setWebViewClient(new WebViewClient() {
@@ -129,14 +130,23 @@ public class PlayerActivity extends Activity {
 
     /** la pub s'ouvre dans une fenêtre invisible, refermée au bout de 15 s */
     @SuppressLint("SetJavaScriptEnabled")
-    private void adWindow(String url) {
+    private void adWindow(String url, String tok) {
         try {
+            final boolean[] told = { tok == null };
+            final Runnable tell = () -> { if (told[0]) return; told[0] = true; web.evaluateJavascript("window.__jvAdDone&&window.__jvAdDone('" + tok + "')", null); };
+            final String startHost = Uri.parse(url).getHost();
             final WebView pop = new WebView(this);
             pop.getSettings().setJavaScriptEnabled(true);
             pop.getSettings().setDomStorageEnabled(true);
             pop.getSettings().setUserAgentString(web.getSettings().getUserAgentString());
             CookieManager.getInstance().setAcceptThirdPartyCookies(pop, true);
-            pop.setWebViewClient(new WebViewClient());
+            pop.setWebViewClient(new WebViewClient() {
+                // dès que la page mewdew renvoie vers le site de pub, la visite est enregistrée : on prévient la page
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { String h = r.getUrl().getHost(); if (h != null && !h.equals(startHost)) tell.run(); return false; }
+                @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap f) { String h = u == null ? null : Uri.parse(u).getHost(); if (h != null && !h.equals(startHost)) tell.run(); }
+                @Override public void onPageFinished(WebView v, String u) { tell.run(); }
+                @Override public void onReceivedError(WebView v, android.webkit.WebResourceRequest r, android.webkit.WebResourceError e) { if (r.isForMainFrame()) tell.run(); }
+            });
             pop.setAlpha(0f);
             root.addView(pop, 0, new FrameLayout.LayoutParams(dp(2), dp(2)));
             pop.loadUrl(url);

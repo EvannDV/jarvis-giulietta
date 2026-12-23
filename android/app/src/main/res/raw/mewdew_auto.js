@@ -8,9 +8,12 @@
   // puis la pub se charge dans une fenêtre invisible côté Android.
   var abs = function (u) { try { return new URL(u, location.href).href; } catch (e) { return u; } };
   var hit = function (u) { u = abs(String(u || '')); if (!u || u === 'about:blank') return;
-    if (/\/publicite\//.test(u)) { // visite rapide : on s'arrête à la redirection, sans charger le site de pub
-      A.adPending = Promise.race([_fetch(u, { credentials: 'include', redirect: 'manual', cache: 'no-store' }).catch(function () {}), new Promise(function (r) { setTimeout(r, 4000); })]); }
-    try { JarvisAuto.openAd(u); } catch (e) {} };
+    // vraie visite de la page (comme un onglet de navigateur) dans une fenêtre invisible ;
+    // la vérification de mewdew attend le moment où sa page redirige vers la pub (≈ 0,3 s)
+    var tok = 'a' + Date.now() + Math.random().toString(36).slice(2, 6);
+    if (/\/publicite\//.test(u)) A.adPending = new Promise(function (r) { (window.__jvAdWait = window.__jvAdWait || {})[tok] = r; setTimeout(r, 5000); });
+    try { JarvisAuto.openAd2(u, tok); } catch (e) { try { JarvisAuto.openAd(u); } catch (e2) {} } };
+  window.__jvAdDone = function (tok) { var w = window.__jvAdWait || {}; if (w[tok]) { w[tok](); delete w[tok]; } };
   var _fetch = window.fetch.bind(window);
   window.fetch = function (input, init) { // la vérification de mewdew attend que la visite soit enregistrée
     var url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -47,7 +50,7 @@
     for (var z = 0; z < ads.length; z++) if (/ouvrir la publicit|v[ée]rifier les publicit/i.test(txt(ads[z]))) { adBtn = ads[z]; break; }
     if (adBtn) {
       var now = Date.now(), lbl = txt(adBtn);
-      if (lbl !== A.adLabel || now - (A.adAt || 0) > 9000) { // un clic par publicité (nouveau numéro), ou nouvel essai après 9 s
+      if (lbl !== A.adLabel || now - (A.adAt || 0) > 3500) { // un clic par publicité (nouveau numéro), ou nouvel essai après 9 s
         if (A.adTries == null || lbl !== A.adLabel) A.adTries = 0;
         if (A.adTries < 4) { A.adTries++; A.adLabel = lbl; A.adAt = now; tap(adBtn);
           setTimeout(function () { // comme si l'on revenait de l'onglet de pub
