@@ -1939,7 +1939,7 @@ function mwSlug(q) {
 }
 async function openMewdew(v) {
   // mewdew a son propre catalogue : on passe par sa recherche (mewdew.xyz/recherche?q=…), le lecteur ouvre le 1er résultat
-  let url, titre = v.q.replace(/(^|\s)\S/g, c => c.toUpperCase()), auto = null, se = 1, ep = 1;
+  let url, titre = v.titre || v.q.replace(/(^|\s)\S/g, c => c.toUpperCase()), auto = null, se = 1, ep = 1;
   if (v.mw === 'tv') url = 'https://mewdew.tv/regarder/' + mwSlug(v.q);
   else {
     const key = norm(v.q).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(), kind = v.mw === 'serie' ? 's' : 'm';
@@ -4262,7 +4262,7 @@ async function wakeLoop() {
     mic.errors = 0;
     const cmd = wakeMatch(txt);
     // réponse attendue : juste après « Jarvis », ou quand Jarvis vient de poser une question (« je l'ajoute ? », « je l'envoie ? »)
-    const expecting = (BT.on && BT.song && !BT.reveal) || (JV.confirm && Date.now() - JV.confirm.at < 60000) || mic.waitCmd || Date.now() < speech.followUntil || pendingReply || (BRK.pending && Date.now() - BRK.pending.at < 60000);
+    const expecting = (BT.on && BT.song && !BT.reveal) || (JV.confirm && Date.now() - JV.confirm.at < 60000) || (JV.trendAsk && Date.now() - JV.trendAsk < 60000) || mic.waitCmd || Date.now() < speech.followUntil || pendingReply || (BRK.pending && Date.now() - BRK.pending.at < 60000);
     if (cmd == null && !expecting) { micUi('wake', 'Dites « Jarvis… »'); continue; } // conversation dans la voiture : ignorée
     const q = cmd != null ? cmd : txt;
     mic.waitCmd = false; speech.followUntil = 0;
@@ -4841,6 +4841,7 @@ function copilotLocal(q) {
     if (!nav.route) { say("Donnez-moi d'abord une destination, monsieur, et je vous chiffre le trajet."); return true; }
     costCompare(true); return true;
   }
+  if (trendLocal(t)) return true;
   if (remLocal(t)) return true;
   if (watchLocal(t)) return true;
   if (matchLocal(t)) return true;
@@ -4942,6 +4943,59 @@ function remLocal(t) {
   if (/^(supprime|efface|annule|oublie|vide)( tous)? (les|mes) rappels$/.test(t)) { REM = []; remSave(); say('Tous les rappels sont effacés.'); return true; }
   let m;
   if ((m = t.match(/^(?:supprime|efface|annule|oublie) (?:le |mon )?rappel (?:pour |de |d |du |des )?(.+)$/))) { const w = m[1]; const n = REM.length; REM = REM.filter(x => !norm(x.task).includes(w) && !norm(x.label).includes(w)); remSave(); say(n > REM.length ? 'Rappel supprimé.' : 'Je ne trouve pas ce rappel, monsieur.'); return true; }
+  return false;
+}
+
+
+/* ---------- Tendances mewdew : Jarvis lit la page d'accueil et propose ---------- */
+const TREND = { list: [], kind: null, at: 0, off: 0 };
+const ORD = { premier: 1, premiere: 1, un: 1, une: 1, deuxieme: 2, second: 2, seconde: 2, deux: 2, troisieme: 3, trois: 3, quatrieme: 4, quatre: 4, cinquieme: 5, cinq: 5, sixieme: 6, six: 6, septieme: 7, sept: 7, huitieme: 8, huit: 8 };
+function trendSay(start) {
+  const L = TREND.list.slice(start, start + 5); if (!L.length) { say("C'est tout ce que je vois sur mewdew, monsieur."); return; }
+  TREND.off = start; TREND.at = Date.now();
+  holo(TREND.kind === 'serie' ? 'Séries du moment' : TREND.kind === 'film' ? 'Films du moment' : 'En ce moment sur mewdew',
+    `<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px">${L.map((x, i) => `<div style="text-align:center"><div style="aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:#222">${x.img ? `<img src="${esc(x.img)}" style="width:100%;height:100%;object-fit:cover" alt="">` : ''}</div><b style="font-size:13px">${start + i + 1}. ${esc(x.t)}</b></div>`).join('')}</div><p class="note">Dites « le deuxième », un titre, ou « d'autres ».</p>`, { kicker: 'mewdew', ms: 60000 });
+  const names = L.map((x, i) => (i === L.length - 1 && L.length > 1 ? 'et ' : '') + x.t).join(', ');
+  JV.trendAsk = Date.now(); speech.followUntil = Date.now() + 20000;
+  say(`${start ? 'Ensuite' : 'En ce moment sur mewdew'} : ${names}. Lequel je lance, monsieur ?`);
+}
+async function trendFetch(kind) {
+  if (!PLAYER || !PLAYER.scrape) { say("Je ne peux lire mewdew que depuis l'appli Android, monsieur."); return; }
+  say(pick(['Je regarde ce qui est en tendance, monsieur.', 'Un instant, je parcours mewdew.', 'Je consulte le catalogue, monsieur.']));
+  let d; try { d = JSON.parse((await PLAYER.scrape({ url: 'https://mewdew.xyz/' })).json || '{}'); } catch (e) { say("mewdew ne répond pas pour l'instant, monsieur."); return; }
+  if (d.profil) { say("mewdew me demande de choisir un profil. Lancez un film une première fois et choisissez votre profil : je le retiendrai."); return; }
+  let L = (d.items || []).filter(x => !x.soon);
+  const isS = x => /(^|\/)(s|serie|series|tv)[-\/]\d+/.test(x.h) || /s[ée]ries?/i.test(x.sec), isM = x => /(^|\/)(m|film|films|movie)[-\/]\d+/.test(x.h) || /\bfilms?\b/i.test(x.sec);
+  if (kind === 'serie') L = L.filter(x => !isM(x) || isS(x)); else if (kind === 'film') L = L.filter(x => !isS(x) || isM(x));
+  const hot = x => /tendance|top|populaire|moment|plus vus|a la une|à la une|du jour|semaine/i.test(x.sec) ? 0 : /nouveaut|r[ée]cent|ajout/i.test(x.sec) ? 1 : 2;
+  const sure = x => !kind ? 0 : (kind === 'serie' ? isS(x) : isM(x)) ? 0 : 3; // ceux dont on est sûr du genre d'abord
+  L = L.map((x, i) => Object.assign(x, { i })).sort((a, b) => sure(a) - sure(b) || hot(a) - hot(b) || a.i - b.i);
+  if (!L.length) { say("Je n'arrive pas à lire la page de mewdew, monsieur. Envoyez une capture de l'accueil à votre développeur."); return; }
+  TREND.list = L; TREND.kind = kind; trendSay(0);
+}
+function trendOpen(x) {
+  JV.trendAsk = 0; closeHolo();
+  const m = String(x.h || '').match(/(?:^|\/)(m|s|film|films|movie|serie|series|tv)[-\/](\d+)/);
+  const kind = m ? (/^(s|serie|series|tv)$/.test(m[1]) ? 'serie' : 'film') : (TREND.kind || (/s[ée]rie/i.test(x.sec) ? 'serie' : 'film'));
+  if (m) { const key = (kind === 'serie' ? 's:' : 'm:') + norm(x.t).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(); MW_IDS[key] = { id: m[2] }; store.set('mwids', MW_IDS); }
+  openVideo({ mw: kind, q: x.t, titre: x.t }).then(r => say(r));
+}
+function trendLocal(t) {
+  if (JV.trendAsk && Date.now() - JV.trendAsk < 120000 && TREND.list.length) {
+    let m;
+    if (/^(d autres|autre chose|un autre|les suivants|la suite|encore|plus)$|^(montre|propose|donne)( moi)? (d autres|autre chose)/.test(t)) { trendSay(TREND.off + 5); return true; }
+    if ((m = t.match(/^(?:le |la |l |lance le |lance la |mets le |mets la |prends le |prends la )?(?:numero |n )?(\d|premier|premiere|un|une|deuxieme|second|seconde|deux|troisieme|trois|quatrieme|quatre|cinquieme|cinq|sixieme|six|septieme|sept|huitieme|huit|dernier|derniere)$/))) {
+      const n = m[1] === 'dernier' || m[1] === 'derniere' ? Math.min(5, TREND.list.length - TREND.off) : +m[1] || ORD[m[1]]; const x = TREND.list[TREND.off + n - 1];
+      if (x) { trendOpen(x); return true; } }
+    const words = w => norm(w).replace(/[^a-z0-9 ]/g, ' ').split(' ').filter(x => x.length > 2 && !/^(les|des|une|lance|mets|met|film|serie|celui|celle)$/.test(x));
+    const tw = words(t); if (tw.length) { const best = TREND.list.map(x => ({ x, s: words(x.t).filter(w => tw.includes(w)).length })).sort((a, b) => b.s - a.s)[0];
+      if (best && best.s > 0) { trendOpen(best.x); return true; } }
+    if (/^(aucun|rien|non|non merci|laisse tomber|aucune)$/.test(t)) { JV.trendAsk = 0; closeHolo(); say('Très bien, monsieur.'); return true; }
+  }
+  if (/(propose|proposes|donne|conseille|suggere|recommande|montre|liste|cite)(s)?( moi| nous)? .*(films?|series?|tendances?|regarder|mewdew)|^(films?|series?) (en )?tendances?$|(qu est ce qu|qu est ce que|quoi|qu y a t il|il y a quoi)( qu)? (il y a |on peut |je peux )?(de bien |a voir |a regarder )?(sur mewdew|a regarder|regarder)|^(quoi|qu est ce qu on) regarde(r)?( ce soir)?$|(tendances?|top 10|nouveautes) (de |sur )?mewdew|(qu est ce qui|quoi) (est|sont)( en)? tendance/.test(t)
+    && !/^(lance|mets|met|joue)\b/.test(t)) {
+    trendFetch(/series?\b/.test(t) && !/films?/.test(t) ? 'serie' : /films?\b/.test(t) && !/series?/.test(t) ? 'film' : null); return true;
+  }
   return false;
 }
 
@@ -5087,6 +5141,7 @@ async function footStartup() { // au démarrage : un mot si votre équipe joue a
 
 /* ---------- Outils supplémentaires pour Gemini ---------- */
 AI_TOOLS.push(
+  { name: 'tendances_mewdew', description: "Lit la page d'accueil de mewdew (films et séries du moment, top 10) et propose une liste à l'utilisateur, qui choisit ensuite à la voix.", parameters: { type: 'object', properties: { genre: { type: 'string', enum: ['film', 'serie', 'tout'] } } } },
   { name: 'rappel', description: "Crée un rappel déclenché au bon moment : en passant près d'un type de lieu (boulangerie, pharmacie, station…), en arrivant dans une ville, à l'arrivée, au stationnement, au prochain départ, ou à une heure. Passe la demande reformulée en français simple.", parameters: { type: 'object', properties: { phrase: { type: 'string', description: "Ex. « rappelle-moi d'acheter du pain quand je passe devant une boulangerie », « rappelle-moi d'appeler Marc dans 20 minutes »" } }, required: ['phrase'] } },
   { name: 'football', description: "Matchs de football (Ligue 1, Ligue des champions, grands championnats, équipe de France) : horaire, chaîne, score en direct, ou mettre le match à l'écran.", parameters: { type: 'object', properties: { equipe: { type: 'string', description: "Équipe (vide = l'équipe préférée de l'utilisateur)" }, action: { type: 'string', enum: ['infos', 'score', 'regarder', 'programme_du_jour'] } }, required: ['action'] } },
   { name: 'chercher_lieu', description: "Cherche des lieux (station, parking, restaurant, McDo, boulangerie, aire d'autoroute, garage…) sur le trajet, autour ou près de l'arrivée, et les affiche numérotés. N'ajoute rien à l'itinéraire.", parameters: { type: 'object', properties: { type: { type: 'string', enum: Object.keys(POI_TYPES) }, nom: { type: 'string', description: "Enseigne ou nom (ex. McDonald's, Total, Alfa Romeo)" }, ou: { type: 'string', enum: ['sur_le_trajet', 'autour', 'pres_arrivee'] }, dans_les_km: { type: 'integer', description: 'Sur le trajet : distance maximale devant (km)' }, vers_km: { type: 'number', description: "Sur le trajet : distance visée devant (ex. « dans 10 minutes » ≈ 15 km), pour trier au plus près" }, rayon_km: { type: 'number' } }, required: ['type'] } },
@@ -5100,6 +5155,7 @@ AI_TOOLS.push(
 Object.assign(AI_IMPL, {
   chercher_lieu: async a => { setTopic('places', a); return searchPlaces(a); },
   cout_trajet: async () => costCompare(false),
+  tendances_mewdew: async a => { trendFetch(a.genre === 'serie' ? 'serie' : a.genre === 'film' ? 'film' : null); return { ok: true, deja_annonce: true }; },
   rappel: async a => { const t = norm(String(a.phrase || '')).replace(/[!?.,;:]/g, ' ').replace(/['’-]/g, ' ').replace(/\s+/g, ' ').trim(); const r = remParse(t);
     if (!r || !r.cond) return { ok: false, raison: 'condition non comprise' }; await remStore(r.task, r.cond); return { ok: true, deja_annonce: true }; },
   football: async a => {
