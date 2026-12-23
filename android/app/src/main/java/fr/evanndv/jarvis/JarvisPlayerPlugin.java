@@ -46,7 +46,7 @@ public class JarvisPlayerPlugin extends Plugin {
                     }
                     @android.webkit.JavascriptInterface public void found(String k, String id) { }
                 }, "JarvisScrape");
-                w.addJavascriptInterface(new Object() { @android.webkit.JavascriptInterface public void found(String k, String id) { } }, "JarvisAuto");
+                w.addJavascriptInterface(new Object() { @android.webkit.JavascriptInterface public void found(String k, String id) { } @android.webkit.JavascriptInterface public void openAd(String u) { } }, "JarvisAuto");
                 w.setWebViewClient(new android.webkit.WebViewClient() {
                     @Override public void onPageFinished(android.webkit.WebView v, String u) {
                         v.evaluateJavascript("window.__jvCfg={want:null,s:1,e:1};" + auto, null);

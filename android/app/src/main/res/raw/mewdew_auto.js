@@ -3,6 +3,21 @@
   var C = window.__jvCfg || {};
   if (window.__jvAuto) { window.__jvAuto.cfg = C; return; }
   var A = window.__jvAuto = { cfg: C, clickedResult: 0, clickedPlay: 0, lastPath: '', reported: '' };
+  // Pubs « avant la lecture » : mewdew ouvre un onglet vide, l'envoie sur /publicite/N puis demande aussitôt au serveur
+  // si c'est compté. On fait nous-mêmes la visite (requête synchrone : elle est finie avant la vérification),
+  // puis la pub se charge dans une fenêtre invisible côté Android.
+  var abs = function (u) { try { return new URL(u, location.href).href; } catch (e) { return u; } };
+  var hit = function (u) { u = abs(String(u || '')); if (!u || u === 'about:blank') return;
+    if (/\/publicite\//.test(u)) { try { var x = new XMLHttpRequest(); x.open('GET', u, false); x.withCredentials = true; x.send(); } catch (e) {} }
+    try { JarvisAuto.openAd(u); } catch (e) {} };
+  window.open = function (u) {
+    if (u && u !== 'about:blank') hit(u);
+    var w = { closed: false, opener: null, close: function () { w.closed = true; }, focus: function () {}, blur: function () {}, postMessage: function () {},
+      document: { write: function () {}, close: function () {} },
+      location: { replace: hit, assign: hit, reload: function () {}, toString: function () { return 'about:blank'; } } };
+    try { Object.defineProperty(w.location, 'href', { set: hit, get: function () { return 'about:blank'; } }); } catch (e) {}
+    return w;
+  };
   var txt = function (el) { return ((el && (el.innerText != null ? el.innerText : el.textContent)) || '').replace(/\s+/g, ' ').trim(); };
   var clickable = function (el) { while (el && el !== document.body) { var t = el.tagName; if (t === 'A' || t === 'BUTTON' || el.getAttribute('role') === 'button' || el.onclick || el.getAttribute('tabindex') != null) return el; el = el.parentElement; } return null; };
   var tap = function (el) { if (!el) return false; try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
@@ -22,7 +37,7 @@
       return; }
     // 1 bis. « Avant la lecture » : on ouvre les 3 publicités l'une après l'autre, puis la vidéo démarre seule
     var ads = document.querySelectorAll('a,button,[role=button]'), adBtn = null;
-    for (var z = 0; z < ads.length; z++) if (/ouvrir la publicit/i.test(txt(ads[z]))) { adBtn = ads[z]; break; }
+    for (var z = 0; z < ads.length; z++) if (/ouvrir la publicit|v[ée]rifier les publicit/i.test(txt(ads[z]))) { adBtn = ads[z]; break; }
     if (adBtn) {
       var now = Date.now(), lbl = txt(adBtn);
       if (lbl !== A.adLabel || now - (A.adAt || 0) > 9000) { // un clic par publicité (nouveau numéro), ou nouvel essai après 9 s

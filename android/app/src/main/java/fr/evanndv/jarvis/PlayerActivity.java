@@ -87,6 +87,7 @@ public class PlayerActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void openAd(String url) { runOnUiThread(() -> adWindow(url)); }
             @JavascriptInterface public void found(String kind, String id) { runOnUiThread(() -> { auto = null; if (plugin != null) plugin.resolved(kind, id); }); }
         }, "JarvisAuto");
         web.setWebViewClient(new WebViewClient() {
@@ -124,6 +125,23 @@ public class PlayerActivity extends Activity {
             }
         });
         web.loadUrl(url);
+    }
+
+    /** la pub s'ouvre dans une fenêtre invisible, refermée au bout de 15 s */
+    @SuppressLint("SetJavaScriptEnabled")
+    private void adWindow(String url) {
+        try {
+            final WebView pop = new WebView(this);
+            pop.getSettings().setJavaScriptEnabled(true);
+            pop.getSettings().setDomStorageEnabled(true);
+            pop.getSettings().setUserAgentString(web.getSettings().getUserAgentString());
+            CookieManager.getInstance().setAcceptThirdPartyCookies(pop, true);
+            pop.setWebViewClient(new WebViewClient());
+            pop.setAlpha(0f);
+            root.addView(pop, 0, new FrameLayout.LayoutParams(dp(2), dp(2)));
+            pop.loadUrl(url);
+            root.postDelayed(() -> { try { root.removeView(pop); pop.destroy(); } catch (Exception ignored) {} }, 15000);
+        } catch (Exception ignored) {}
     }
 
     private String script;
