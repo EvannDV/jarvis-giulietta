@@ -8,8 +8,15 @@
   // puis la pub se charge dans une fenêtre invisible côté Android.
   var abs = function (u) { try { return new URL(u, location.href).href; } catch (e) { return u; } };
   var hit = function (u) { u = abs(String(u || '')); if (!u || u === 'about:blank') return;
-    if (/\/publicite\//.test(u)) { try { var x = new XMLHttpRequest(); x.open('GET', u, false); x.withCredentials = true; x.send(); } catch (e) {} }
+    if (/\/publicite\//.test(u)) { // visite rapide : on s'arrête à la redirection, sans charger le site de pub
+      A.adPending = Promise.race([_fetch(u, { credentials: 'include', redirect: 'manual', cache: 'no-store' }).catch(function () {}), new Promise(function (r) { setTimeout(r, 4000); })]); }
     try { JarvisAuto.openAd(u); } catch (e) {} };
+  var _fetch = window.fetch.bind(window);
+  window.fetch = function (input, init) { // la vérification de mewdew attend que la visite soit enregistrée
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (A.adPending && /adfree\/harmonic-(open|count)/.test(url)) { var p = A.adPending; return p.then(function () { return _fetch(input, init); }); }
+    return _fetch(input, init);
+  };
   window.open = function (u) {
     if (u && u !== 'about:blank') hit(u);
     var w = { closed: false, opener: null, close: function () { w.closed = true; }, focus: function () {}, blur: function () {}, postMessage: function () {},
@@ -81,5 +88,5 @@
       var bs = document.querySelectorAll('a,button,[role=button]');
       for (var u = 0; u < bs.length; u++) { var t = txt(bs[u]); if (/^[^a-z0-9]*(regarder|lecture|lire|reprendre|commencer|play|voir le film|regarder maintenant)\b/i.test(t) && t.length < 40) { A.clickedPlay++; tap(bs[u]); break; } }
     }
-  }, 800);
+  }, 400);
 })();
